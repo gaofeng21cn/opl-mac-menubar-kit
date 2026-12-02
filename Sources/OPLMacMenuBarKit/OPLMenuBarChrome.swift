@@ -1,0 +1,378 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+public enum OPLMenuBarStyle {
+    public static let defaultWidth: CGFloat = 380
+    public static let sectionPadding: CGFloat = 16
+    public static let statusDotSize: CGFloat = 7
+    public static let appIconSize: CGFloat = 32
+}
+
+public extension View {
+    @ViewBuilder
+    func oplMenuBarSurface(width: CGFloat = OPLMenuBarStyle.defaultWidth) -> some View {
+        let sized = self
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
+        if #available(macOS 15.0, *) {
+            sized.containerBackground(.regularMaterial, for: .window)
+        } else {
+            sized.background(.regularMaterial)
+        }
+    }
+}
+
+public struct OPLMenuBarHeader<Icon: View, Trailing: View>: View {
+    public let title: String
+    public let subtitle: String
+    public let statusColor: Color?
+    public let subtitleColor: Color
+    private let icon: Icon
+    private let trailing: Trailing
+
+    public init(
+        title: String,
+        subtitle: String,
+        statusColor: Color? = nil,
+        subtitleColor: Color = .secondary,
+        @ViewBuilder icon: () -> Icon,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.statusColor = statusColor
+        self.subtitleColor = subtitleColor
+        self.icon = icon()
+        self.trailing = trailing()
+    }
+
+    public var body: some View {
+        HStack(spacing: 12) {
+            icon
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    if let statusColor {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(
+                                width: OPLMenuBarStyle.statusDotSize,
+                                height: OPLMenuBarStyle.statusDotSize
+                            )
+                    }
+                    Text(subtitle)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption)
+                .foregroundStyle(subtitleColor)
+            }
+
+            Spacer(minLength: 8)
+
+            trailing
+        }
+        .padding(OPLMenuBarStyle.sectionPadding)
+    }
+}
+
+public extension OPLMenuBarHeader where Icon == AnyView {
+    init(
+        title: String,
+        subtitle: String,
+        statusColor: Color? = nil,
+        subtitleColor: Color = .secondary,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            statusColor: statusColor,
+            subtitleColor: subtitleColor,
+            icon: {
+                AnyView(
+                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(
+                            width: OPLMenuBarStyle.appIconSize,
+                            height: OPLMenuBarStyle.appIconSize
+                        )
+                        .accessibilityHidden(true)
+                )
+            },
+            trailing: trailing
+        )
+    }
+}
+
+public extension OPLMenuBarHeader where Icon == AnyView, Trailing == EmptyView {
+    init(
+        title: String,
+        subtitle: String,
+        statusColor: Color? = nil,
+        subtitleColor: Color = .secondary
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            statusColor: statusColor,
+            subtitleColor: subtitleColor
+        ) {
+            EmptyView()
+        }
+    }
+}
+
+public struct OPLMenuBarErrorBanner: View {
+    public let message: String
+    public let tint: Color
+    public let onDismiss: (() -> Void)?
+
+    public init(message: String, tint: Color = .orange, onDismiss: (() -> Void)? = nil) {
+        self.message = message
+        self.tint = tint
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(tint)
+                .font(.caption)
+                .padding(.top, 2)
+
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("关闭提示")
+            }
+        }
+        .padding(.horizontal, OPLMenuBarStyle.sectionPadding)
+        .padding(.vertical, 10)
+        .background(tint.opacity(0.12))
+    }
+}
+
+public struct OPLMenuBarCollapsibleSection<Content: View>: View {
+    public let title: String
+    public let systemImage: String
+    public let summary: String
+    public let statusColor: Color?
+    @Binding public var isExpanded: Bool
+    private let content: Content
+
+    public init(
+        title: String,
+        systemImage: String,
+        summary: String,
+        statusColor: Color? = nil,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.summary = summary
+        self.statusColor = statusColor
+        self._isExpanded = isExpanded
+        self.content = content()
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Label(title, systemImage: systemImage)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    if let statusColor {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(
+                                width: OPLMenuBarStyle.statusDotSize,
+                                height: OPLMenuBarStyle.statusDotSize
+                            )
+                    }
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(summary)
+            .accessibilityHint(isExpanded ? "收起\(title)" : "展开\(title)")
+
+            if isExpanded {
+                content
+                    .padding(.top, 12)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(OPLMenuBarStyle.sectionPadding)
+    }
+}
+
+public struct OPLMenuBarUpdateBanner: View {
+    @ObservedObject public var updater: OPLAppUpdater
+
+    public init(updater: OPLAppUpdater) {
+        self.updater = updater
+    }
+
+    public var body: some View {
+        if let updateVersion = updater.availableUpdateDisplayLabel {
+            HStack(spacing: 8) {
+                Label("发现新版本 \(updateVersion)", systemImage: "arrow.down.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                Spacer()
+                Button("立即更新", action: updater.checkForUpdates)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+        }
+    }
+}
+
+public struct OPLMenuBarFooter<LeadingControls: View, MoreMenu: View>: View {
+    @ObservedObject public var updater: OPLAppUpdater
+    public let appName: String
+    public let versionLabel: String?
+    public let errorMessage: String?
+    public let onQuit: () -> Void
+    private let hasMoreMenu: Bool
+    private let leadingControls: LeadingControls
+    private let moreMenu: MoreMenu
+
+    public init(
+        updater: OPLAppUpdater,
+        appName: String,
+        versionLabel: String? = nil,
+        errorMessage: String? = nil,
+        onQuit: @escaping () -> Void,
+        @ViewBuilder leadingControls: () -> LeadingControls,
+        @ViewBuilder moreMenu: () -> MoreMenu
+    ) {
+        self.updater = updater
+        self.appName = appName
+        self.versionLabel = versionLabel
+        self.errorMessage = errorMessage
+        self.onQuit = onQuit
+        self.hasMoreMenu = MoreMenu.self != EmptyView.self
+        self.leadingControls = leadingControls()
+        self.moreMenu = moreMenu()
+    }
+
+    public var body: some View {
+        VStack(spacing: 10) {
+            OPLMenuBarUpdateBanner(updater: updater)
+
+            HStack(spacing: 8) {
+                leadingControls
+
+                Spacer(minLength: 8)
+
+                if hasMoreMenu {
+                    Menu {
+                        moreMenu
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("更多选项")
+                }
+
+                Button(action: onQuit) {
+                    Image(systemName: "power")
+                }
+                .buttonStyle(.borderless)
+                .help("退出 \(appName)")
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 8) {
+                Text(versionLabel ?? updater.currentVersionAndBuildLabel)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+
+                Spacer()
+
+                Button(action: updater.checkForUpdates) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(updater.hasAvailableUpdate ? "查看更新" : "检查更新")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(updater.canCheckForUpdates ? .secondary : .tertiary)
+                .disabled(!updater.canCheckForUpdates)
+                .help(updater.isConfigured ? "检查应用更新" : "仅在打包安装后的应用内可用")
+            }
+            .font(.caption2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(OPLMenuBarStyle.sectionPadding)
+    }
+}
+
+public extension OPLMenuBarFooter where MoreMenu == EmptyView {
+    init(
+        updater: OPLAppUpdater,
+        appName: String,
+        versionLabel: String? = nil,
+        errorMessage: String? = nil,
+        onQuit: @escaping () -> Void,
+        @ViewBuilder leadingControls: () -> LeadingControls
+    ) {
+        self.init(
+            updater: updater,
+            appName: appName,
+            versionLabel: versionLabel,
+            errorMessage: errorMessage,
+            onQuit: onQuit,
+            leadingControls: leadingControls,
+            moreMenu: { EmptyView() }
+        )
+    }
+}
+#endif

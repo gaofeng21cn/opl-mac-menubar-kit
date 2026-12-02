@@ -1,0 +1,244 @@
+#if os(macOS)
+import AppKit
+import Foundation
+import Sparkle
+
+private final class UpdaterLifecycleResources: @unchecked Sendable {
+    private let lock = NSLock()
+    private var canCheckObservation: NSKeyValueObservation?
+    private var launchCheckTask: Task<Void, Never>?
+
+    func setObservation(_ observation: NSKeyValueObservation?) {
+        lock.lock()
+        let previous = canCheckObservation
+        canCheckObservation = observation
+        lock.unlock()
+        previous?.invalidate()
+    }
+
+    func setLaunchCheckTask(_ task: Task<Void, Never>?) {
+        lock.lock()
+        let previous = launchCheckTask
+        launchCheckTask = task
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let observation = canCheckObservation
+        let task = launchCheckTask
+        canCheckObservation = nil
+        launchCheckTask = nil
+        lock.unlock()
+        observation?.invalidate()
+        task?.cancel()
+    }
+}
+
+@MainActor
+public final class OPLAppUpdater: NSObject, ObservableObject {
+    @Published public private(set) var canCheckForUpdates = false
+    @Published public private(set) var availableUpdateVersion: String?
+    @Published public private(set) var isConfigured = false
+    @Published public var automaticallyChecksForUpdates: Bool {
+        didSet {
+            guard !isSyncingAutomaticallyChecks else { return }
+            updaterController?.updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+            onStateChange?()
+        }
+    }
+
+    public var onStateChange: (@MainActor () -> Void)?
+
+    private let bundle: Bundle
+    private var updaterController: SPUStandardUpdaterController?
+    private let resources = UpdaterLifecycleResources()
+    private var checkAction: (@MainActor () -> Void)?
+    private var isSyncingAutomaticallyChecks = false
+
+    public init(
+        bundle: Bundle = .main,
+        processArguments: [String] = ProcessInfo.processInfo.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        startImmediately: Bool = true,
+        launchBackgroundCheckDelay: TimeInterval? = OPLUpdateConfiguration.defaultLaunchCheckDelaySeconds
+    ) {
+        self.bundle = bundle
+        self.automaticallyChecksForUpdates = true
+        super.init()
+
+        let configured = OPLUpdateConfiguration.canStartSparkle(
+            bundle: bundle,
+            processArguments: processArguments,
+            environment: environment
+        )
+        self.isConfigured = configured
+        guard configured else { return }
+
+        let controller = SPUStandardUpdaterController(
+            startingUpdater: startImmediately,
+            updaterDelegate: nil,
+            userDriverDelegate: self
+        )
+        self.updaterController = controller
+        self.isSyncingAutomaticallyChecks = true
+        self.automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
+        self.isSyncingAutomaticallyChecks = false
+        self.canCheckForUpdates = controller.updater.canCheckForUpdates
+
+        let observation = controller.updater.observe(
+            \.canCheckForUpdates,
+            options: [.initial, .new]
+        ) { [weak self] _, change in
+            guard let canCheck = change.newValue else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.canCheckForUpdates = canCheck
+                self.onStateChange?()
+            }
+        }
+        resources.setObservation(observation)
+
+        if startImmediately, let launchBackgroundCheckDelay, launchBackgroundCheckDelay >= 0 {
+            let task = Task { @MainActor [weak self] in
+                let delayNs = UInt64((launchBackgroundCheckDelay * 1_000_000_000).rounded())
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled, let self, let updater = self.updaterController?.updater else {
+                    return
+                }
+                guard updater.canCheckForUpdates,
+                      OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(
+                        automaticallyChecks: updater.automaticallyChecksForUpdates,
+                        lastCheckDate: updater.lastUpdateCheckDate
+                      )
+                else {
+                    return
+                }
+                updater.checkForUpdatesInBackground()
+            }
+            resources.setLaunchCheckTask(task)
+        }
+    }
+
+    /// Test-only initializer supporting unit/preview verification without launching Sparkle UI loops.
+    public init(
+        isConfigured: Bool,
+        canCheckForUpdates: Bool,
+        availableUpdateVersion: String? = nil,
+        automaticallyChecksForUpdates: Bool = true,
+        bundle: Bundle = .main,
+        checkAction: (@MainActor () -> Void)? = nil
+    ) {
+        self.bundle = bundle
+        self.isConfigured = isConfigured
+        self.canCheckForUpdates = canCheckForUpdates
+        self.availableUpdateVersion = availableUpdateVersion
+        self.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+        self.checkAction = checkAction
+        super.init()
+    }
+
+    deinit {
+        resources.cancelAll()
+    }
+
+    public var hasAvailableUpdate: Bool {
+        availableUpdateDisplayLabel != nil
+    }
+
+    public var availableUpdateDisplayLabel: String? {
+        OPLUpdateConfiguration.formatVersionLabel(availableUpdateVersion)
+    }
+
+    public var currentVersionLabel: String {
+        OPLUpdateConfiguration.currentVersionLabel(bundle: bundle, includeBuild: false)
+    }
+
+    public var currentVersionAndBuildLabel: String {
+        OPLUpdateConfiguration.currentVersionLabel(bundle: bundle, includeBuild: true)
+    }
+
+    public func tooltip(base: String) -> String {
+        guard let label = availableUpdateDisplayLabel else {
+            return base
+        }
+        return "\(base) · 发现新版本 \(label)"
+    }
+
+    public func checkForUpdates() {
+        if let checkAction {
+            checkAction()
+            return
+        }
+        guard let updaterController else { return }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        updaterController.checkForUpdates(nil)
+    }
+
+    public func handleAvailableScheduledUpdate(version: String) {
+        availableUpdateVersion = version
+        onStateChange?()
+    }
+
+    public func clearAvailableUpdate() {
+        availableUpdateVersion = nil
+        onStateChange?()
+    }
+
+    nonisolated private func runOnMainActor(_ work: @escaping @Sendable @MainActor (OPLAppUpdater) -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                work(self)
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                work(self)
+            }
+        }
+    }
+}
+
+extension OPLAppUpdater: SPUStandardUserDriverDelegate {
+    nonisolated public var supportsGentleScheduledUpdateReminders: Bool {
+        true
+    }
+
+    nonisolated public func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem,
+        andInImmediateFocus immediateFocus: Bool
+    ) -> Bool {
+        false
+    }
+
+    nonisolated public func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool,
+        forUpdate update: SUAppcastItem,
+        state: SPUUserUpdateState
+    ) {
+        let version = update.displayVersionString
+        let userInitiated = state.userInitiated
+        runOnMainActor { updater in
+            if handleShowingUpdate || userInitiated {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            if !userInitiated {
+                updater.handleAvailableScheduledUpdate(version: version)
+            }
+        }
+    }
+
+    nonisolated public func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        runOnMainActor { updater in
+            updater.clearAvailableUpdate()
+        }
+    }
+
+    nonisolated public func standardUserDriverWillFinishUpdateSession() {
+        runOnMainActor { updater in
+            updater.clearAvailableUpdate()
+        }
+    }
+}
+#endif
