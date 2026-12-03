@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="assets/branding/opl-mac-menubar-kit-logo.png" alt="OPLMacMenuBarKit logo" width="132" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-mac-menubar-kit-logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-mac-menubar-kit-logo.png" />
+    <img src="assets/branding/opl-mac-menubar-kit-logo.png" alt="OPLMacMenuBarKit logo" width="132" />
+  </picture>
 </p>
 
 # OPLMacMenuBarKit
