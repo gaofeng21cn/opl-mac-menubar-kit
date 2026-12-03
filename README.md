@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/branding/opl-mac-menubar-kit-logo.png" alt="OPLMacMenuBarKit logo" width="132" />
+</p>
+
 # OPLMacMenuBarKit
 
 Shared macOS Sparkle 2 auto-update controller, subtle menu bar update badge renderer, and unified SwiftUI/AppKit MenuBar chrome for One Person Lab native macOS apps.
