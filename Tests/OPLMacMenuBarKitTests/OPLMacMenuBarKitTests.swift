@@ -133,6 +133,17 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         )
         XCTAssertEqual(menu.items.count, 2)
         XCTAssertTrue(menu.items[0].title.contains("v0.2.2"))
+
+        let windowChromeSample = VStack(spacing: 0) {
+            OPLWindowNoticeBanner(message: "上游模型白名单已更新", dotColor: .accentColor, onDismiss: {}) {
+                Button("立即同步") {}.controlSize(.small)
+            }
+            OPLStatusIndicator(title: "运行正常", color: .green)
+        }
+        let windowHost = NSHostingView(rootView: windowChromeSample)
+        XCTAssertGreaterThan(windowHost.fittingSize.width, 120)
+        XCTAssertGreaterThan(windowHost.fittingSize.height, 36)
+        XCTAssertEqual(OPLWindowStyle.statusDotSize, OPLMenuBarStyle.statusDotSize)
     }
 
     private func makeBundle(at url: URL, feedURL: String?, publicKey: String?) throws -> Bundle {

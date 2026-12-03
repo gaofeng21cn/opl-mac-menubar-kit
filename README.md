@@ -8,7 +8,7 @@
 
 # OPLMacMenuBarKit
 
-Shared macOS Sparkle 2 auto-update controller, subtle menu bar update badge renderer, and unified SwiftUI/AppKit MenuBar chrome for One Person Lab native macOS apps.
+Shared macOS Sparkle 2 auto-update controller, subtle menu bar update badge renderer, and unified Apple-native MenuBar & Window chrome primitives for One Person Lab native macOS apps.
 
 ## Products
 
@@ -16,6 +16,7 @@ Shared macOS Sparkle 2 auto-update controller, subtle menu bar update badge rend
   - `OPLUpdateConfiguration` & `OPLAppUpdater`: Unified Sparkle 2 lifecycle, gentle scheduled update detection, optional post-launch silent background checks, and App/UI state binding.
   - `OPLMenuBarUpdateBadge` & `OPLMenuBarBadgedLabel`: Subtle accent dot badge for SwiftUI `MenuBarExtra` labels and template-aware AppKit `NSStatusItem` buttons.
   - `OPLMenuBarSurface`, `OPLMenuBarHeader`, `OPLMenuBarErrorBanner`, `OPLMenuBarCollapsibleSection`, `OPLMenuBarUpdateBanner`, `OPLMenuBarFooter`: Unified 5-section macOS MenuBar popover layout components.
+  - `OPLWindowStyle`, `OPLStatusIndicator`, `OPLWindowNoticeBanner`: Shared Apple HIG layout metrics, `7pt` semantic status dot indicator, and subtle `.bar` window notice banner for native macOS main windows.
   - `OPLStatusMenuUpdateHelper`: Unified `NSMenu` update banner & versioned check item builder for classic AppKit status bar apps.
 
 ## Usage
@@ -28,4 +29,4 @@ Add the SwiftPM dependency in `Package.swift`:
 
 Keep `.product(name: "Sparkle", package: "Sparkle")` and `-rpath @executable_path/../Frameworks` in your app target as required by `OPL` Sparkle packaging contracts.
 
-See [`DESIGN.md`](./DESIGN.md) for the OPL family auto-update and MenuBar UI specification.
+See [`DESIGN.md`](./DESIGN.md) for the OPL family auto-update, MenuBar popover, and native macOS main-window HIG specification.

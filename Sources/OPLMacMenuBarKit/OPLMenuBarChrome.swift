@@ -9,6 +9,107 @@ public enum OPLMenuBarStyle {
     public static let appIconSize: CGFloat = 32
 }
 
+public enum OPLWindowStyle {
+    public static let sidebarMinWidth: CGFloat = 200
+    public static let sidebarIdealWidth: CGFloat = 225
+    public static let sidebarMaxWidth: CGFloat = 270
+    public static let inspectorMinWidth: CGFloat = 280
+    public static let inspectorIdealWidth: CGFloat = 320
+    public static let inspectorMaxWidth: CGFloat = 380
+    public static let statusDotSize: CGFloat = 7
+}
+
+public struct OPLStatusIndicator: View {
+    public let title: String
+    public let color: Color
+
+    public init(title: String, color: Color) {
+        self.title = title
+        self.color = color
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(
+                    width: OPLWindowStyle.statusDotSize,
+                    height: OPLWindowStyle.statusDotSize
+                )
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+public struct OPLWindowNoticeBanner<Actions: View>: View {
+    public let message: String
+    public let dotColor: Color
+    public let onDismiss: (() -> Void)?
+    private let actions: Actions
+
+    public init(
+        message: String,
+        dotColor: Color = .accentColor,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.message = message
+        self.dotColor = dotColor
+        self.onDismiss = onDismiss
+        self.actions = actions()
+    }
+
+    public var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Circle()
+                .fill(dotColor)
+                .frame(
+                    width: OPLWindowStyle.statusDotSize,
+                    height: OPLWindowStyle.statusDotSize
+                )
+
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+
+            Spacer(minLength: 8)
+
+            actions
+
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("关闭提示")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+public extension OPLWindowNoticeBanner where Actions == EmptyView {
+    init(
+        message: String,
+        dotColor: Color = .accentColor,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.init(message: message, dotColor: dotColor, onDismiss: onDismiss) {
+            EmptyView()
+        }
+    }
+}
+
 public extension View {
     @ViewBuilder
     func oplMenuBarSurface(width: CGFloat = OPLMenuBarStyle.defaultWidth) -> some View {
