@@ -153,6 +153,7 @@ public extension View {
 
     @ViewBuilder
     func oplSidebarFooter<Footer: View>(@ViewBuilder _ content: () -> Footer) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             self.safeAreaBar(edge: .bottom, alignment: .leading, spacing: 0) {
                 content()
@@ -161,14 +162,22 @@ public extension View {
                     .padding(.vertical, 8)
             }
         } else {
-            self.safeAreaInset(edge: .bottom, spacing: 0) {
-                content()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.bar)
-                    .overlay(alignment: .top) { Divider() }
-            }
+            oplLegacySidebarFooter(content)
+        }
+        #else
+        oplLegacySidebarFooter(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func oplLegacySidebarFooter<Footer: View>(@ViewBuilder _ content: () -> Footer) -> some View {
+        self.safeAreaInset(edge: .bottom, spacing: 0) {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.bar)
+                .overlay(alignment: .top) { Divider() }
         }
     }
 }
