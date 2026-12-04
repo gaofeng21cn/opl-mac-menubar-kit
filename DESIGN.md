@@ -7,9 +7,10 @@
 - **适用本规范（真 macOS 原生版）**：
   - **带主窗口应用**：`OPL Gateway Companion`（控制面母版样板）、`Photo Steward`（控制面母版）、`GLKVM Native / MAP Desk`（远程视口母版）。
   - **纯状态栏伴侣**：`OPL Fleet Agent`（Popover 母本）、`OPL Link MenuBar`（Popover）、`OPL Gemini Companion`（原生 `NSMenu`）。
-- **独立维护（WebUI 桌面套壳版，不强套 SwiftUI 表单规范）**：
+- **混合真原生导航壳 + Web 内容画布**：
+  - `OPL NetFleet`（主窗口导航层采用 AppKit 原生 `NSSplitViewController` 悬浮 Liquid Glass 侧栏 + 统一 `NSToolbar` 胶囊工具栏，`WKWebView` 仅渲染右侧纯净业务内容层，系统菜单栏复用本库 `OPLStatusMenuUpdateHelper` 与更新角标）。
+- **独立维护（跨端桌面工作台）**：
   - `One Person Lab App / OPL Studio`（Electron + React / Cordis 跨平台工作台）。
-  - `OPL NetFleet`（主窗口为 `WKWebView` 本地页面，仅系统菜单栏复用本库 `OPLStatusMenuUpdateHelper` 与更新角标）。
 
 ## 一、统一「主动、温和」自动更新体验
 
@@ -33,9 +34,9 @@
 
 以 `OPL Fleet Agent` 的克制原生态风格为全家族基线，让跨应用用户“类似的功能永远在类似的位置找到”：
 
-- **画布与分段**：宽度 `380pt`，macOS 15+ 使用 `.containerBackground(.regularMaterial, for: .window)`，分段内边距 `16pt`，分段之间使用满宽 `Divider()`，不嵌套多层自定义底色圆角大卡片。
+- **画布与分段**：宽度 `380pt`，macOS 26+ 不覆写窗口背景以直接释放系统原生 Liquid Glass 弹层材质（macOS 15 回退 `.containerBackground(.regularMaterial, for: .window)`），分段内边距 `16pt`，分段之间使用满宽 `Divider()`，不嵌套多层自定义底色圆角大卡片。
 - **标准五段骨架**：
-  1. **Header（顶栏）**：左侧 `32×32` 应用图标 + 主标题（`.headline`）+ `7pt` 状态圆点与单行摘要（`.caption`）；右侧放置总开关或高频图标按钮。
+  1. **Header（顶栏）**：左侧采用 `32×32` `OPLMenuBarSymbolIcon`（单色语义 SF Symbol + `.quaternary` 连续圆角底托，**禁止**把 Dock 专用的 4 层 Z 轴 3D Liquid Glass `applicationIconImage` 缩小塞进弹层或侧栏左上角）+ 主标题（`.headline`）+ `7pt` 状态圆点与单行摘要（`.caption`）；右侧放置总开关或高频图标按钮。
   2. **Notice Banner（按需错误条）**：位于顶栏下方，使用 `OPLMenuBarErrorBanner` 统一呈现可关闭告警。
   3. **Primary Hero & Status Sections（核心业务区）**：按各应用定位展示核心指标/账号/开关；次级内嵌块仅允许使用系统 `.quaternary` 轻量圆角底，禁止硬编码米黄/紫蓝私有底色。
   4. **Collapsible Sections（次级折叠区）**：统一采用 `OPLMenuBarCollapsibleSection` —— 左侧图标标题（`.subheadline.weight(.semibold)`）+ 右侧状态点/单行摘要 + 旋转 `90°` 的 `chevron.right`。
@@ -46,11 +47,11 @@
 
 ## 三、统一真 macOS 原生主窗口 UI 语言（Apple 官方 HIG 双母版）
 
-所有真 macOS 原生主窗口严格对齐 macOS Sonoma / Sequoia 官方系统应用（System Settings、Finder、Xcode、Screen Sharing），遵循**两套标准窗口母版**与**五条克制纪律**：
+所有真 macOS 原生主窗口严格对齐 macOS Tahoe (26) / 27 官方系统应用与 Apple Liquid Glass HIG（**导航与控制层悬浮玻璃，内容层标准克制材质**），遵循**两套标准窗口母版**与**五条克制纪律**：
 
 ### 1. 母版 A：控制面与配置管理型主窗口（对标 macOS「系统设置」+「访达」）
 适用于 `OPL Gateway Companion`、`Photo Steward` 等多模块管理与目录审查应用：
-- **扁平一级侧边栏**：顶层采用 `NavigationSplitView` + `.listStyle(.sidebar)` + `.windowToolbarStyle(.unified)`（推荐侧栏宽度 `min: 190–205, ideal: 215–225, max: 260–270`）。按业务域在 Sidebar 内使用 `Section` 分组，**禁止**在详情页顶部二次叠加 `.segmented` 分段栏或内嵌 `TabView`。应用级路径与通用偏好统一收口至标准 `Settings` 场景（`⌘,`）。
+- **扁平一级悬浮玻璃侧边栏**：顶层采用 `NavigationSplitView` + `.listStyle(.sidebar)` + `.windowToolbarStyle(.unified)`（推荐侧栏宽度 `min: 190–205, ideal: 215–225, max: 260–270`），侧栏左上角**严禁**重复放置微缩 AppIcon 或应用标题。侧栏底部状态区在 macOS 26+ 统一使用 `safeAreaBar(edge: .bottom)`（`oplSidebarFooter`），禁止叠加不透明直角 `.background(.bar)` 切割悬浮玻璃胶囊底边圆角。按业务域在 Sidebar 内使用 `Section` 分组，**禁止**在详情页顶部二次叠加 `.segmented` 分段栏或内嵌 `TabView`。应用级路径与通用偏好统一收口至标准 `Settings` 场景（`⌘,`）。
 - **`Form(.grouped)` 替代手搓卡片墙**：账号状态、用量统计、密钥托管、Agent 开关与目录配置统一使用 `Form { Section("...") { LabeledContent ... } }.formStyle(.grouped)`（注意不要在 `Form(.grouped)` 外再叠加多余 `.padding()`，保持系统原生滚动边距），禁止手写多层描边 `GroupBox` 统计砖块。
 - **结构化列表 + 右侧可收起 `.inspector`**：多列数据页使用原生 `Table`（配 `.searchable(..., placement: .toolbar)`），单条详情面板使用 macOS 14+ 原生 `.inspector(isPresented:)`（推荐宽度 `min: 270, ideal: 310, max: 380`）并在工具栏提供 `sidebar.trailing` 显隐按钮，替代僵硬的 `HSplitView`。
 - **单标题栏与上下文工具栏**：页面标题与一句式摘要统一通过 `.navigationTitle` 与 `.navigationSubtitle` 交由窗口 Unified Toolbar 渲染，**禁止**在正文第一行重复手写 `.title2` 大标题；Toolbar 按钮挂载在当前激活的子视图上，不跨页常驻无关操作。

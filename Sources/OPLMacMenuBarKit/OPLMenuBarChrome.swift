@@ -110,16 +110,65 @@ public extension OPLWindowNoticeBanner where Actions == EmptyView {
     }
 }
 
+public struct OPLMenuBarSymbolIcon: View {
+    public let systemImage: String
+    public let tint: Color
+
+    public init(systemImage: String, tint: Color = .accentColor) {
+        self.systemImage = systemImage
+        self.tint = tint
+    }
+
+    public var body: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(.quaternary.opacity(0.65))
+            .frame(
+                width: OPLMenuBarStyle.appIconSize,
+                height: OPLMenuBarStyle.appIconSize
+            )
+            .overlay {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 public extension View {
     @ViewBuilder
     func oplMenuBarSurface(width: CGFloat = OPLMenuBarStyle.defaultWidth) -> some View {
         let sized = self
             .frame(width: width)
             .fixedSize(horizontal: false, vertical: true)
-        if #available(macOS 15.0, *) {
+        if #available(macOS 26.0, *) {
+            // Let MenuBarExtra(.window) adopt macOS 26+ native Liquid Glass popover material.
+            sized
+        } else if #available(macOS 15.0, *) {
             sized.containerBackground(.regularMaterial, for: .window)
         } else {
             sized.background(.regularMaterial)
+        }
+    }
+
+    @ViewBuilder
+    func oplSidebarFooter<Footer: View>(@ViewBuilder _ content: () -> Footer) -> some View {
+        if #available(macOS 26.0, *) {
+            self.safeAreaBar(edge: .bottom, alignment: .leading, spacing: 0) {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
+        } else {
+            self.safeAreaInset(edge: .bottom, spacing: 0) {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.bar)
+                    .overlay(alignment: .top) { Divider() }
+            }
         }
     }
 }
@@ -186,6 +235,7 @@ public extension OPLMenuBarHeader where Icon == AnyView {
     init(
         title: String,
         subtitle: String,
+        systemImage: String = "square.grid.2x2",
         statusColor: Color? = nil,
         subtitleColor: Color = .secondary,
         @ViewBuilder trailing: () -> Trailing
@@ -196,16 +246,7 @@ public extension OPLMenuBarHeader where Icon == AnyView {
             statusColor: statusColor,
             subtitleColor: subtitleColor,
             icon: {
-                AnyView(
-                    Image(nsImage: NSApplication.shared.applicationIconImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(
-                            width: OPLMenuBarStyle.appIconSize,
-                            height: OPLMenuBarStyle.appIconSize
-                        )
-                        .accessibilityHidden(true)
-                )
+                AnyView(OPLMenuBarSymbolIcon(systemImage: systemImage))
             },
             trailing: trailing
         )
@@ -216,12 +257,14 @@ public extension OPLMenuBarHeader where Icon == AnyView, Trailing == EmptyView {
     init(
         title: String,
         subtitle: String,
+        systemImage: String = "square.grid.2x2",
         statusColor: Color? = nil,
         subtitleColor: Color = .secondary
     ) {
         self.init(
             title: title,
             subtitle: subtitle,
+            systemImage: systemImage,
             statusColor: statusColor,
             subtitleColor: subtitleColor
         ) {
