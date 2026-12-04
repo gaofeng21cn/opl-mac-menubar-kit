@@ -51,6 +51,7 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
 
     public var onStateChange: (@MainActor () -> Void)?
 
+    public let automaticallyPresentScheduledUpdates: Bool
     private let bundle: Bundle
     private var updaterController: SPUStandardUpdaterController?
     private let resources = UpdaterLifecycleResources()
@@ -62,8 +63,10 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
         processArguments: [String] = ProcessInfo.processInfo.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         startImmediately: Bool = true,
-        launchBackgroundCheckDelay: TimeInterval? = OPLUpdateConfiguration.defaultLaunchCheckDelaySeconds
+        launchBackgroundCheckDelay: TimeInterval? = OPLUpdateConfiguration.defaultLaunchCheckDelaySeconds,
+        automaticallyPresentScheduledUpdates: Bool = false
     ) {
+        self.automaticallyPresentScheduledUpdates = automaticallyPresentScheduledUpdates
         self.bundle = bundle
         self.automaticallyChecksForUpdates = true
         super.init()
@@ -127,9 +130,11 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
         canCheckForUpdates: Bool,
         availableUpdateVersion: String? = nil,
         automaticallyChecksForUpdates: Bool = true,
+        automaticallyPresentScheduledUpdates: Bool = false,
         bundle: Bundle = .main,
         checkAction: (@MainActor () -> Void)? = nil
     ) {
+        self.automaticallyPresentScheduledUpdates = automaticallyPresentScheduledUpdates
         self.bundle = bundle
         self.isConfigured = isConfigured
         self.canCheckForUpdates = canCheckForUpdates
@@ -186,6 +191,18 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
         onStateChange?()
     }
 
+    func handleScheduledUpdateNotice(version: String, userInitiated: Bool, handleShowingUpdate: Bool) {
+        if handleShowingUpdate || userInitiated {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        if !userInitiated {
+            handleAvailableScheduledUpdate(version: version)
+            if !handleShowingUpdate && automaticallyPresentScheduledUpdates {
+                checkForUpdates()
+            }
+        }
+    }
+
     nonisolated private func runOnMainActor(_ work: @escaping @Sendable @MainActor (OPLAppUpdater) -> Void) {
         if Thread.isMainThread {
             MainActor.assumeIsolated {
@@ -220,12 +237,11 @@ extension OPLAppUpdater: SPUStandardUserDriverDelegate {
         let version = update.displayVersionString
         let userInitiated = state.userInitiated
         runOnMainActor { updater in
-            if handleShowingUpdate || userInitiated {
-                NSApplication.shared.activate(ignoringOtherApps: true)
-            }
-            if !userInitiated {
-                updater.handleAvailableScheduledUpdate(version: version)
-            }
+            updater.handleScheduledUpdateNotice(
+                version: version,
+                userInitiated: userInitiated,
+                handleShowingUpdate: handleShowingUpdate
+            )
         }
     }
 

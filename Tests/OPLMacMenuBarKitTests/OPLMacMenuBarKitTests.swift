@@ -78,6 +78,31 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         XCTAssertEqual(updater.availableUpdateDisplayLabel, "v0.3.0")
         updater.automaticallyChecksForUpdates = false
         XCTAssertGreaterThanOrEqual(stateChanges, 3)
+
+        updater.handleScheduledUpdateNotice(version: "0.9.70", userInitiated: false, handleShowingUpdate: false)
+        XCTAssertEqual(updater.availableUpdateDisplayLabel, "v0.9.70")
+        XCTAssertEqual(invoked, 1)
+
+        var presentedCount = 0
+        let autoPresentUpdater = OPLAppUpdater(
+            isConfigured: true,
+            canCheckForUpdates: true,
+            automaticallyPresentScheduledUpdates: true
+        ) {
+            presentedCount += 1
+        }
+        XCTAssertTrue(autoPresentUpdater.automaticallyPresentScheduledUpdates)
+        autoPresentUpdater.handleScheduledUpdateNotice(version: "0.9.70", userInitiated: false, handleShowingUpdate: false)
+        XCTAssertEqual(autoPresentUpdater.availableUpdateDisplayLabel, "v0.9.70")
+        XCTAssertEqual(presentedCount, 1)
+
+        autoPresentUpdater.handleScheduledUpdateNotice(version: "0.9.71", userInitiated: true, handleShowingUpdate: false)
+        XCTAssertEqual(autoPresentUpdater.availableUpdateDisplayLabel, "v0.9.70")
+        XCTAssertEqual(presentedCount, 1)
+
+        autoPresentUpdater.handleScheduledUpdateNotice(version: "0.9.72", userInitiated: false, handleShowingUpdate: true)
+        XCTAssertEqual(autoPresentUpdater.availableUpdateDisplayLabel, "v0.9.72")
+        XCTAssertEqual(presentedCount, 1)
     }
 
     func testMenuBarBadgeAndChromeViewsRenderNonCollapsedLayout() {
