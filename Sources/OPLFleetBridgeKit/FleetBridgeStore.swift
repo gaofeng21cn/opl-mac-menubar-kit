@@ -1,0 +1,507 @@
+#if os(macOS)
+import AppKit
+import Darwin
+import Foundation
+import UserNotifications
+
+// MARK: - Local File Bus & Fallback Gateway State Reader
+
+public struct FleetBridgeBus: Sendable {
+    public let baseDirectoryURL: URL
+    public let gatewayFallbackStateURL: URL
+    public let activeSlotTTLSeconds: TimeInterval
+
+    public var slotsDirectoryURL: URL {
+        baseDirectoryURL.appendingPathComponent("slots", isDirectory: true)
+    }
+
+    public var actionsDirectoryURL: URL {
+        baseDirectoryURL.appendingPathComponent("actions", isDirectory: true)
+    }
+
+    public static func defaultBaseDirectoryURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let override = environment["OPL_FLEET_BRIDGE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let home = environment["HOME"] ?? NSHomeDirectory()
+        return URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent(".local/state/opl-fleet/bridge", isDirectory: true)
+    }
+
+    public static func defaultGatewayFallbackURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let override = environment["OPL_GATEWAY_STATE_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        let home = environment["HOME"] ?? NSHomeDirectory()
+        return URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent("Library/Application Support/CodexModelManager/gateway-state.json")
+    }
+
+    public init(
+        baseDirectoryURL: URL = FleetBridgeBus.defaultBaseDirectoryURL(),
+        gatewayFallbackStateURL: URL = FleetBridgeBus.defaultGatewayFallbackURL(),
+        activeSlotTTLSeconds: TimeInterval = 15.0
+    ) {
+        self.baseDirectoryURL = baseDirectoryURL
+        self.gatewayFallbackStateURL = gatewayFallbackStateURL
+        self.activeSlotTTLSeconds = activeSlotTTLSeconds
+    }
+
+    public static func isProcessAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
+    }
+
+    public static func maskEmail(_ email: String?) -> String? {
+        guard let raw = email?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let parts = raw.split(separator: "@", maxSplits: 1)
+        guard parts.count == 2 else { return raw }
+        let name = String(parts[0])
+        let domain = String(parts[1])
+        if name.count <= 2 {
+            return "\(name.prefix(1))***@\(domain)"
+        }
+        return "\(name.prefix(2))***@\(domain)"
+    }
+
+    private func ensurePrivateDirectory(_ dir: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+    }
+
+    public func publishSlot(_ envelope: FleetBridgeSlotEnvelope) throws {
+        try ensurePrivateDirectory(baseDirectoryURL)
+        try ensurePrivateDirectory(slotsDirectoryURL)
+        let targetURL = slotsDirectoryURL.appendingPathComponent("\(envelope.slotId.rawValue).json")
+        let tempURL = slotsDirectoryURL.appendingPathComponent(".\(envelope.slotId.rawValue).tmp.\(UUID().uuidString)")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(envelope)
+        try data.write(to: tempURL)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            _ = try FileManager.default.replaceItemAt(targetURL, withItemAt: tempURL)
+        } else {
+            try FileManager.default.moveItem(at: tempURL, to: targetURL)
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+    }
+
+    public func removeSlot(_ slotId: FleetBridgeSlotID) {
+        let targetURL = slotsDirectoryURL.appendingPathComponent("\(slotId.rawValue).json")
+        try? FileManager.default.removeItem(at: targetURL)
+    }
+
+    public func readActiveSlots(
+        now: Date = Date(),
+        pidChecker: (Int32) -> Bool = FleetBridgeBus.isProcessAlive
+    ) -> [FleetBridgeSlotID: FleetBridgeSlotEnvelope] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var result: [FleetBridgeSlotID: FleetBridgeSlotEnvelope] = [:]
+
+        for slotId in FleetBridgeSlotID.allCases {
+            let url = slotsDirectoryURL.appendingPathComponent("\(slotId.rawValue).json")
+            guard let data = try? Data(contentsOf: url),
+                  let env = try? decoder.decode(FleetBridgeSlotEnvelope.self, from: data),
+                  env.schema == FleetBridgeSchema.slotEnvelope else {
+                continue
+            }
+            if slotId == .gateway {
+                // Gateway is a passive configuration & balance cache slot (`canLead == false`);
+                // keep it readable even after the configurator window closes.
+                result[slotId] = env
+                continue
+            }
+            let age = now.timeIntervalSince(env.updatedAt)
+            if age <= activeSlotTTLSeconds && pidChecker(env.pid) {
+                result[slotId] = env
+            }
+        }
+
+        if result[.gateway] == nil, let fallbackGateway = readFallbackGatewayPayload() {
+            result[.gateway] = FleetBridgeSlotEnvelope(
+                slotId: .gateway,
+                pid: 0,
+                priority: FleetBridgeSlotID.gateway.defaultPriority,
+                canLead: false,
+                appName: "OPL Gateway Companion",
+                bundlePath: nil,
+                updatedAt: fallbackGateway.snapshotUpdatedAt ?? now,
+                gateway: fallbackGateway
+            )
+        }
+
+        return result
+    }
+
+    /// Reads sanitized `gateway-state.json` directly from disk when `OPL Gateway Companion` is not running,
+    /// ensuring API-key balance & group quota linkage works with zero background process overhead.
+    public func readFallbackGatewayPayload() -> FleetGatewaySlotPayload? {
+        guard FileManager.default.fileExists(atPath: gatewayFallbackStateURL.path),
+              let data = try? Data(contentsOf: gatewayFallbackStateURL),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+
+        let account = root["account"] as? [String: Any]
+        let profile = account?["profile"] as? [String: Any]
+        let usage = account?["usage"] as? [String: Any]
+        let email = profile?["email"] as? String
+        let balance = profile?["balanceAmount"] as? Double
+        let currency = (profile?["balanceCurrency"] as? String) ?? (usage?["currency"] as? String) ?? "USD"
+        let todayCost = usage?["todayCost"] as? Double
+        let todayTokens = (usage?["todayTokens"] as? NSNumber)?.int64Value
+        let updatedAtStr = account?["updatedAt"] as? String
+        let updatedAt = updatedAtStr.flatMap { ISO8601DateFormatter().date(from: $0) }
+
+        var groupQuotas: [GatewayGroupQuotaItem] = []
+        if let managedKeys = root["managedGroupKeys"] as? [String: Any] {
+            for (slug, rawMeta) in managedKeys.sorted(by: { $0.key < $1.key }) {
+                guard let meta = rawMeta as? [String: Any] else { continue }
+                let status = (meta["status"] as? String) ?? "active"
+                let maskedKey = (meta["maskedKey"] as? String) ?? "sk-***"
+                let name = (meta["name"] as? String) ?? slug
+                let preserved = meta["preservedAttributes"] as? [String: Any]
+                let unlimited = (preserved?["unlimited_quota"] as? Bool)
+                    ?? (preserved?["unlimitedQuota"] as? Bool)
+                    ?? (preserved?["remain_quota"] == nil && preserved?["quota"] == nil)
+                let remainRaw = (preserved?["remain_quota"] as? NSNumber)?.doubleValue
+                    ?? (preserved?["remainQuota"] as? NSNumber)?.doubleValue
+                let usedRaw = (preserved?["used_quota"] as? NSNumber)?.doubleValue
+                    ?? (preserved?["usedQuota"] as? NSNumber)?.doubleValue
+                // NewAPI/OneAPI stores quota in 1/500000 USD units when > 10000, or direct USD when decimal.
+                let normalizeQuota: (Double?) -> Double? = { val in
+                    guard let val, val >= 0 else { return nil }
+                    return val > 10_000 ? (val / 500_000.0) : val
+                }
+                groupQuotas.append(
+                    GatewayGroupQuotaItem(
+                        groupSlug: slug,
+                        displayName: name,
+                        status: status,
+                        maskedKey: maskedKey,
+                        remainingQuotaUSD: unlimited ? nil : normalizeQuota(remainRaw),
+                        usedQuotaUSD: normalizeQuota(usedRaw),
+                        unlimited: unlimited
+                    )
+                )
+            }
+        }
+
+        let pendingDiffs = (root["pendingModelChanges"] as? [Any])?.count ?? 0
+        var routingModes: [String: String] = [:]
+        if let prefs = root["agentPreferences"] as? [String: Any] {
+            for (target, rawPref) in prefs {
+                guard let pref = rawPref as? [String: Any] else { continue }
+                let enabled = (pref["enabled"] as? Bool) ?? true
+                if enabled && pref["lastAppliedAt"] != nil {
+                    routingModes[target] = "gateway_active"
+                }
+            }
+        }
+
+        let signedIn = account != nil || !groupQuotas.isEmpty
+        guard signedIn || !routingModes.isEmpty else { return nil }
+
+        return FleetGatewaySlotPayload(
+            signedIn: signedIn,
+            accountEmailMasked: Self.maskEmail(email),
+            balanceAmount: balance,
+            balanceCurrency: currency,
+            todayCost: todayCost,
+            todayTokens: todayTokens,
+            groupQuotas: groupQuotas,
+            agentRoutingModes: routingModes,
+            pendingModelDiffCount: pendingDiffs,
+            snapshotUpdatedAt: updatedAt
+        )
+    }
+
+    // MARK: - Cross-Slot Action Queue
+
+    public func enqueueAction(_ command: FleetBridgeActionCommand) throws {
+        try ensurePrivateDirectory(baseDirectoryURL)
+        try ensurePrivateDirectory(actionsDirectoryURL)
+        let filename = "\(command.targetSlot.rawValue)-\(Int(command.createdAt.timeIntervalSince1970 * 1000))-\(command.id).json"
+        let targetURL = actionsDirectoryURL.appendingPathComponent(filename)
+        let tempURL = actionsDirectoryURL.appendingPathComponent(".\(filename).tmp")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(command)
+        try data.write(to: tempURL)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
+        try FileManager.default.moveItem(at: tempURL, to: targetURL)
+    }
+
+    public func drainActions(for slotId: FleetBridgeSlotID, maxAgeSeconds: TimeInterval = 60) -> [FleetBridgeActionCommand] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: actionsDirectoryURL, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        let prefix = "\(slotId.rawValue)-"
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let now = Date()
+        var commands: [FleetBridgeActionCommand] = []
+
+        for url in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = url.lastPathComponent
+            if name.hasPrefix(".") { continue }
+            guard name.hasPrefix(prefix), name.hasSuffix(".json") else { continue }
+            defer { try? fm.removeItem(at: url) }
+            if let data = try? Data(contentsOf: url),
+               let cmd = try? decoder.decode(FleetBridgeActionCommand.self, from: data),
+               now.timeIntervalSince(cmd.createdAt) <= maxAgeSeconds {
+                commands.append(cmd)
+            }
+        }
+        return commands
+    }
+}
+
+// MARK: - Deterministic Single-Icon Election & Strip Summary
+
+public struct FleetBridgeState: Equatable, Sendable {
+    public let selfSlot: FleetBridgeSlotID
+    public let cooperationEnabled: Bool
+    public let leaderSlot: FleetBridgeSlotID
+    public let shouldShowStatusItem: Bool
+    public let isUnifiedBridgeMode: Bool
+    public let availableTabs: [FleetBridgeTab]
+    public let hostPayload: FleetHostSlotPayload?
+    public let agentPayload: FleetAgentSlotPayload?
+    public let linkPayload: FleetLinkSlotPayload?
+    public let gatewayPayload: FleetGatewaySlotPayload?
+    public let stripText: String
+    public let statusSymbolName: String
+    public let hasAttentionWarning: Bool
+}
+
+public enum FleetBridgeElection {
+    public static let cooperationDefaultsKey = "OPLFleetBridgeSingleIconCooperation"
+
+    public static func evaluate(
+        selfSlot: FleetBridgeSlotID,
+        cooperationEnabled: Bool = true,
+        slots: [FleetBridgeSlotID: FleetBridgeSlotEnvelope]
+    ) -> FleetBridgeState {
+        let leadCandidates = slots.values
+            .filter { $0.canLead }
+            .sorted { a, b in
+                if a.priority != b.priority { return a.priority > b.priority }
+                return a.slotId.rawValue < b.slotId.rawValue
+            }
+
+        let leaderSlot = leadCandidates.first?.slotId ?? selfSlot
+        let shouldShowStatusItem: Bool
+        if selfSlot == .gateway {
+            shouldShowStatusItem = !cooperationEnabled
+        } else if !cooperationEnabled {
+            shouldShowStatusItem = true
+        } else {
+            shouldShowStatusItem = (leaderSlot == selfSlot)
+        }
+
+        let host = slots[.host]?.host
+        let agent = slots[.agent]?.agent
+        let link = slots[.link]?.link
+        let gateway = slots[.gateway]?.gateway
+
+        var tabs: [FleetBridgeTab] = []
+        if host != nil { tabs.append(.fleet) }
+        if agent != nil || gateway != nil { tabs.append(.fuel) }
+        if link != nil { tabs.append(.link) }
+        if tabs.isEmpty {
+            switch selfSlot {
+            case .host: tabs = [.fleet]
+            case .agent, .gateway: tabs = [.fuel]
+            case .link: tabs = [.link]
+            }
+        }
+
+        let isUnified = cooperationEnabled && tabs.count >= 2
+        let strip = buildStripSummary(
+            selfSlot: selfSlot,
+            isUnified: isUnified,
+            host: host,
+            agent: agent,
+            link: link,
+            gateway: gateway
+        )
+
+        let hasWarning = (host?.daemonAlive == false)
+            || ((host?.flowNeedsActionCount ?? 0) > 0)
+            || ((host?.flowBlockedCount ?? 0) > 0)
+
+        let symbol: String
+        if let host, !host.daemonAlive {
+            symbol = "bolt.trianglebadge.exclamationmark"
+        } else if (host?.totalActiveTasks ?? 0) > 0 {
+            symbol = "point.3.connected.trianglepath.dotted"
+        } else if isUnified {
+            symbol = "point.3.connected.trianglepath.dotted"
+        } else {
+            switch selfSlot {
+            case .host: symbol = "point.3.connected.trianglepath.dotted"
+            case .agent, .gateway: symbol = "waveform.path.ecg"
+            case .link: symbol = "link"
+            }
+        }
+
+        return FleetBridgeState(
+            selfSlot: selfSlot,
+            cooperationEnabled: cooperationEnabled,
+            leaderSlot: leaderSlot,
+            shouldShowStatusItem: shouldShowStatusItem,
+            isUnifiedBridgeMode: isUnified,
+            availableTabs: tabs,
+            hostPayload: host,
+            agentPayload: agent,
+            linkPayload: link,
+            gatewayPayload: gateway,
+            stripText: strip,
+            statusSymbolName: symbol,
+            hasAttentionWarning: hasWarning
+        )
+    }
+
+    public static func buildStripSummary(
+        selfSlot: FleetBridgeSlotID,
+        isUnified: Bool,
+        host: FleetHostSlotPayload?,
+        agent: FleetAgentSlotPayload?,
+        link: FleetLinkSlotPayload?,
+        gateway: FleetGatewaySlotPayload?
+    ) -> String {
+        var segments: [String] = []
+
+        // 1. Primary Fuel Indicator (auto-switches between Gateway API Key balance vs. Subscription remaining %)
+        if let primaryProvider = agent?.providers.first {
+            switch primaryProvider.billingMode {
+            case .oplGatewayAPIKey:
+                if let bal = gateway?.formattedBalance {
+                    segments.append(bal)
+                }
+            case .officialSubscription:
+                if let win = primaryProvider.primaryWindow {
+                    segments.append("\(Int(round(win.remainingPercent)))%")
+                }
+            case .customAPIKey, .unconfigured:
+                break
+            }
+        } else if let bal = gateway?.formattedBalance, isUnified || selfSlot == .gateway {
+            segments.append(bal)
+        }
+
+        // 2. Fleet Online Nodes & Active Dispatches
+        if let host {
+            if !host.nodes.isEmpty {
+                segments.append("\(host.onlineNodeCount)/\(host.nodes.count)")
+            }
+            if host.totalActiveTasks > 0 {
+                segments.append("↻\(host.totalActiveTasks)")
+            }
+        } else if !isUnified, selfSlot == .agent, let agent {
+            if agent.tokensPerSecond >= 1 {
+                segments.append(String(format: "%.0f t/s", agent.tokensPerSecond))
+            }
+        } else if !isUnified, selfSlot == .link, let link, link.oplAppRunningCount > 0 {
+            segments.append("↻\(link.oplAppRunningCount)")
+        }
+
+        return segments.joined(separator: " · ")
+    }
+}
+
+// MARK: - Three-Tier Gentle Notification Router
+
+public enum FleetNotificationCategory: String, Codable, CaseIterable, Sendable {
+    case dispatchStarted = "opl.fleet.dispatch.started"
+    case dispatchFinished = "opl.fleet.dispatch.finished"
+    case powerAndFallback = "opl.fleet.power.fallback"
+    case flowAttention = "opl.fleet.flow.attention"
+}
+
+@MainActor
+public final class FleetBridgeNotificationRouter {
+    public static let shared = FleetBridgeNotificationRouter()
+
+    public var notificationsEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "OPLFleetNotificationsEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "OPLFleetNotificationsEnabled") }
+    }
+
+    private var deliveredKeys: Set<String> = []
+    private var authorizationRequested = false
+
+    public init() {}
+
+    private var canUseSystemNotificationCenter: Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else {
+            return false
+        }
+        return Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    public func requestAuthorizationIfNeeded() {
+        guard notificationsEnabled, canUseSystemNotificationCenter, !authorizationRequested else {
+            return
+        }
+        authorizationRequested = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    /// Posts a deduplicated L1/L2 macOS notification. Short synchronous `<10s` commands MUST NOT call this.
+    public func post(
+        dedupKey: String,
+        category: FleetNotificationCategory,
+        title: String,
+        subtitle: String? = nil,
+        body: String,
+        playSound: Bool = false
+    ) {
+        guard notificationsEnabled else { return }
+        if deliveredKeys.contains(dedupKey) { return }
+        deliveredKeys.insert(dedupKey)
+        if deliveredKeys.count > 500 {
+            deliveredKeys.removeAll(keepingCapacity: true)
+            deliveredKeys.insert(dedupKey)
+        }
+
+        guard canUseSystemNotificationCenter else { return }
+        requestAuthorizationIfNeeded()
+
+        let content = UNMutableNotificationContent()
+        content.title = title
+        if let subtitle, !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
+        content.body = body
+        content.categoryIdentifier = category.rawValue
+        if playSound {
+            content.sound = .default
+        }
+
+        let request = UNNotificationRequest(
+            identifier: dedupKey,
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+}
+#endif
