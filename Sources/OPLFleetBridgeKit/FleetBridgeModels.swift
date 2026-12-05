@@ -4,6 +4,57 @@ import Foundation
 public enum FleetBridgeSchema {
     public static let slotEnvelope = "opl.fleet.bridge.slot.v1"
     public static let actionCommand = "opl.fleet.bridge.action.v1"
+    public static let preferences = "opl.fleet.bridge.preferences.v1"
+}
+
+public enum FleetBridgeStripMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case throughput = "throughput"
+    case throughputAndFleet = "throughput_and_fleet"
+    case fuelAndThroughput = "fuel_and_throughput"
+    case fleetSummary = "fleet_summary"
+    case iconOnly = "icon_only"
+
+    public var id: String { rawValue }
+
+    public var menuTitle: String {
+        switch self {
+        case .throughput: return "实时吞吐 t/s（默认）"
+        case .throughputAndFleet: return "吞吐 t/s + 在线机器"
+        case .fuelAndThroughput: return "配额余量 + 吞吐 t/s"
+        case .fleetSummary: return "仅在线机器数"
+        case .iconOnly: return "仅显示图标（极简）"
+        }
+    }
+}
+
+public struct FleetBridgePreferences: Codable, Equatable, Sendable {
+    public var schema: String
+    public var cooperationEnabled: Bool
+    public var stripMode: FleetBridgeStripMode
+    public var updatedAt: Date
+
+    public init(
+        cooperationEnabled: Bool = true,
+        stripMode: FleetBridgeStripMode = .throughput,
+        updatedAt: Date = Date()
+    ) {
+        self.schema = FleetBridgeSchema.preferences
+        self.cooperationEnabled = cooperationEnabled
+        self.stripMode = stripMode
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schema, cooperationEnabled, stripMode, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schema = try c.decodeIfPresent(String.self, forKey: .schema) ?? FleetBridgeSchema.preferences
+        self.cooperationEnabled = try c.decodeIfPresent(Bool.self, forKey: .cooperationEnabled) ?? true
+        self.stripMode = try c.decodeIfPresent(FleetBridgeStripMode.self, forKey: .stripMode) ?? .throughput
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
 }
 
 public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -34,7 +85,7 @@ public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Send
 
     public var displayTitle: String {
         switch self {
-        case .agent: return "本机与燃料"
+        case .agent: return "本机脉搏"
         case .link: return "手机远控"
         case .host: return "多机舰队"
         case .gateway: return "模型网关"
@@ -55,7 +106,7 @@ public enum FleetBridgeTab: String, Codable, CaseIterable, Identifiable, Sendabl
 
     public var title: String {
         switch self {
-        case .fuel: return "本机与燃料"
+        case .fuel: return "本机脉搏"
         case .link: return "手机远控"
         case .fleet: return "多机舰队"
         }
@@ -441,15 +492,28 @@ public struct FleetHostSlotPayload: Codable, Equatable, Sendable {
         nodes.filter { $0.liveState.isOnline }.count
     }
 
-    /// Online nodes sorted deterministically: `isLocal` first -> `priority` DESC -> `displayName` ASC.
+    /// Online nodes sorted deterministically: `isLocal` first -> `leased` (busy) -> `priority` DESC -> `displayName` ASC.
     public var sortedOnlineNodes: [FleetBridgeNodeItem] {
         nodes
             .filter { $0.liveState.isOnline }
             .sorted { a, b in
                 if a.isLocal != b.isLocal { return a.isLocal && !b.isLocal }
+                let aLeased = a.liveState == .leased
+                let bLeased = b.liveState == .leased
+                if aLeased != bLeased { return aLeased && !bLeased }
                 if a.priority != b.priority { return a.priority > b.priority }
                 return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
             }
+    }
+
+    /// Dispatches sorted with running tasks pinned to top, followed by newest first.
+    public var sortedDispatches: [FleetBridgeDispatchItem] {
+        recentDispatches.sorted { a, b in
+            if a.status.isRunning != b.status.isRunning {
+                return a.status.isRunning && !b.status.isRunning
+            }
+            return a.startedAt > b.startedAt
+        }
     }
 
     /// Sleeping, offline, and drift nodes unified together, sorted by `wakeCapable` first -> `priority` DESC -> `displayName` ASC.

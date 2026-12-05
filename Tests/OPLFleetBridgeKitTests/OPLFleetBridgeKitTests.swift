@@ -49,7 +49,7 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         XCTAssertTrue(election.shouldShowStatusItem)
         XCTAssertFalse(election.isUnifiedBridgeMode)
         XCTAssertEqual(election.leaderSlot, .agent)
-        XCTAssertEqual(election.stripText, "74% · 42 t/s")
+        XCTAssertEqual(election.stripText, "42 t/s")
     }
 
     func testMultiAppElectionSelectsHostWithLocalFirstTabPriority() throws {
@@ -142,7 +142,9 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         XCTAssertTrue(hostView.shouldShowStatusItem)
         XCTAssertTrue(hostView.isUnifiedBridgeMode)
         XCTAssertEqual(hostView.availableTabs, [.fuel, .link, .fleet])
-        XCTAssertEqual(hostView.stripText, "$38.50 · 2/3 · ↻2")
+        XCTAssertEqual(hostView.stripText, "88 t/s · ↻2")
+        let fuelView = FleetBridgeElection.evaluate(selfSlot: .host, cooperationEnabled: true, stripMode: .fuelAndThroughput, slots: slots)
+        XCTAssertEqual(fuelView.stripText, "$38.50 · 88 t/s")
 
         XCTAssertFalse(agentView.shouldShowStatusItem)
         XCTAssertFalse(linkView.shouldShowStatusItem)

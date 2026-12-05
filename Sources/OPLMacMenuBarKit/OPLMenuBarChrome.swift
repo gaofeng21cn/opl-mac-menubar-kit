@@ -323,6 +323,47 @@ public struct OPLMenuBarErrorBanner: View {
     }
 }
 
+public final class OPLPopoverSizingHostingController<Content: View>: NSHostingController<Content> {
+    public weak var attachedPopover: NSPopover?
+
+    public init(rootView: Content, popover: NSPopover? = nil) {
+        self.attachedPopover = popover
+        super.init(rootView: rootView)
+        self.sizingOptions = [.preferredContentSize]
+    }
+
+    @available(*, unavailable)
+    @MainActor required dynamic init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        syncPopoverSize()
+    }
+
+    public func syncPopoverSize() {
+        let fitting = view.fittingSize
+        guard fitting.width > 10, fitting.height > 10 else { return }
+        let maxScreenHeight = (NSScreen.main?.visibleFrame.height ?? 900) * 0.85
+        let target = NSSize(
+            width: ceil(fitting.width),
+            height: ceil(min(fitting.height, maxScreenHeight))
+        )
+        if abs(preferredContentSize.width - target.width) > 0.5
+            || abs(preferredContentSize.height - target.height) > 0.5
+        {
+            preferredContentSize = target
+        }
+        if let pop = attachedPopover, pop.isShown,
+            abs(pop.contentSize.width - target.width) > 0.5
+                || abs(pop.contentSize.height - target.height) > 0.5
+        {
+            pop.contentSize = target
+        }
+    }
+}
+
 public struct OPLMenuBarCollapsibleSection<Content: View>: View {
     public let title: String
     public let systemImage: String
@@ -350,9 +391,7 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    isExpanded.toggle()
-                }
+                isExpanded.toggle()
             } label: {
                 HStack(spacing: 8) {
                     Label(title, systemImage: systemImage)
@@ -366,13 +405,15 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
                                 height: OPLMenuBarStyle.statusDotSize
                             )
                     }
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(1)
+                    if !summary.isEmpty {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                    }
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -388,7 +429,6 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
             if isExpanded {
                 content
                     .padding(.top, 12)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .padding(OPLMenuBarStyle.sectionPadding)

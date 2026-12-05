@@ -19,6 +19,10 @@ public struct FleetBridgeBus: Sendable {
         baseDirectoryURL.appendingPathComponent("actions", isDirectory: true)
     }
 
+    public var preferencesFileURL: URL {
+        baseDirectoryURL.appendingPathComponent("preferences.json", isDirectory: false)
+    }
+
     public static func defaultBaseDirectoryURL(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
@@ -103,6 +107,35 @@ public struct FleetBridgeBus: Sendable {
     public func removeSlot(_ slotId: FleetBridgeSlotID) {
         let targetURL = slotsDirectoryURL.appendingPathComponent("\(slotId.rawValue).json")
         try? FileManager.default.removeItem(at: targetURL)
+    }
+
+    public func readPreferences() -> FleetBridgePreferences {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let data = try? Data(contentsOf: preferencesFileURL),
+              let prefs = try? decoder.decode(FleetBridgePreferences.self, from: data) else {
+            return FleetBridgePreferences()
+        }
+        return prefs
+    }
+
+    public func writePreferences(_ prefs: FleetBridgePreferences) throws {
+        try ensurePrivateDirectory(baseDirectoryURL)
+        let tempURL = baseDirectoryURL.appendingPathComponent(".preferences.tmp.\(UUID().uuidString)")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        var updated = prefs
+        updated.updatedAt = Date()
+        let data = try encoder.encode(updated)
+        try data.write(to: tempURL)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
+        if FileManager.default.fileExists(atPath: preferencesFileURL.path) {
+            _ = try FileManager.default.replaceItemAt(preferencesFileURL, withItemAt: tempURL)
+        } else {
+            try FileManager.default.moveItem(at: tempURL, to: preferencesFileURL)
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: preferencesFileURL.path)
     }
 
     public func readActiveSlots(
@@ -278,6 +311,7 @@ public struct FleetBridgeBus: Sendable {
 public struct FleetBridgeState: Equatable, Sendable {
     public let selfSlot: FleetBridgeSlotID
     public let cooperationEnabled: Bool
+    public let stripMode: FleetBridgeStripMode
     public let leaderSlot: FleetBridgeSlotID
     public let shouldShowStatusItem: Bool
     public let isUnifiedBridgeMode: Bool
@@ -293,10 +327,26 @@ public struct FleetBridgeState: Equatable, Sendable {
 
 public enum FleetBridgeElection {
     public static let cooperationDefaultsKey = "OPLFleetBridgeSingleIconCooperation"
+    public static let stripModeDefaultsKey = "OPLFleetBridgeStripMode"
+
+    public static func compactThroughputText(_ tps: Double?) -> String {
+        guard let tps else { return "-- t/s" }
+        if tps >= 1_000 {
+            return String(format: "%.1fk t/s", tps / 1_000.0)
+        }
+        if tps >= 10 {
+            return String(format: "%.0f t/s", tps)
+        }
+        if tps > 0.05 {
+            return String(format: "%.1f t/s", tps)
+        }
+        return "0 t/s"
+    }
 
     public static func evaluate(
         selfSlot: FleetBridgeSlotID,
         cooperationEnabled: Bool = true,
+        stripMode: FleetBridgeStripMode = .throughput,
         slots: [FleetBridgeSlotID: FleetBridgeSlotEnvelope]
     ) -> FleetBridgeState {
         let leadCandidates = slots.values
@@ -338,6 +388,7 @@ public enum FleetBridgeElection {
         let strip = buildStripSummary(
             selfSlot: selfSlot,
             isUnified: isUnified,
+            stripMode: stripMode,
             host: host,
             agent: agent,
             link: link,
@@ -351,10 +402,8 @@ public enum FleetBridgeElection {
         let symbol: String
         if let host, !host.daemonAlive {
             symbol = "bolt.trianglebadge.exclamationmark"
-        } else if (host?.totalActiveTasks ?? 0) > 0 {
-            symbol = "point.3.connected.trianglepath.dotted"
         } else if isUnified {
-            symbol = "point.3.connected.trianglepath.dotted"
+            symbol = "waveform.path.ecg"
         } else {
             switch selfSlot {
             case .host: symbol = "point.3.connected.trianglepath.dotted"
@@ -366,6 +415,7 @@ public enum FleetBridgeElection {
         return FleetBridgeState(
             selfSlot: selfSlot,
             cooperationEnabled: cooperationEnabled,
+            stripMode: stripMode,
             leaderSlot: leaderSlot,
             shouldShowStatusItem: shouldShowStatusItem,
             isUnifiedBridgeMode: isUnified,
@@ -383,48 +433,86 @@ public enum FleetBridgeElection {
     public static func buildStripSummary(
         selfSlot: FleetBridgeSlotID,
         isUnified: Bool,
+        stripMode: FleetBridgeStripMode = .throughput,
         host: FleetHostSlotPayload?,
         agent: FleetAgentSlotPayload?,
         link: FleetLinkSlotPayload?,
         gateway: FleetGatewaySlotPayload?
     ) -> String {
-        var segments: [String] = []
-
-        // 1. Primary Fuel Indicator (auto-switches between Gateway API Key balance vs. Subscription remaining %)
-        if let primaryProvider = agent?.providers.first {
-            switch primaryProvider.billingMode {
-            case .oplGatewayAPIKey:
-                if let bal = gateway?.formattedBalance {
-                    segments.append(bal)
-                }
-            case .officialSubscription:
-                if let win = primaryProvider.primaryWindow {
-                    segments.append("\(Int(round(win.remainingPercent)))%")
-                }
-            case .customAPIKey, .unconfigured:
-                break
-            }
-        } else if let bal = gateway?.formattedBalance, isUnified || selfSlot == .gateway {
-            segments.append(bal)
+        if stripMode == .iconOnly {
+            return ""
         }
 
-        // 2. Fleet Online Nodes & Active Dispatches
-        if let host {
-            if !host.nodes.isEmpty {
-                segments.append("\(host.onlineNodeCount)/\(host.nodes.count)")
+        let tpsText = compactThroughputText(agent?.tokensPerSecond)
+        let activeTasks = host?.totalActiveTasks ?? 0
+
+        let fuelBadge: String? = {
+            if let primaryProvider = agent?.providers.first {
+                switch primaryProvider.billingMode {
+                case .oplGatewayAPIKey:
+                    return gateway?.formattedBalance
+                case .officialSubscription:
+                    if let win = primaryProvider.primaryWindow {
+                        return "\(Int(round(win.remainingPercent)))%"
+                    }
+                case .customAPIKey, .unconfigured:
+                    break
+                }
             }
-            if host.totalActiveTasks > 0 {
-                segments.append("↻\(host.totalActiveTasks)")
+            return gateway?.formattedBalance
+        }()
+
+        if !isUnified {
+            switch selfSlot {
+            case .agent:
+                return tpsText
+            case .host:
+                if let host, !host.nodes.isEmpty {
+                    return activeTasks > 0 ? "\(host.onlineNodeCount)/\(host.nodes.count) · ↻\(activeTasks)" : "\(host.onlineNodeCount)/\(host.nodes.count)"
+                }
+                return activeTasks > 0 ? "↻\(activeTasks)" : ""
+            case .link:
+                if let link, link.oplAppRunningCount > 0 {
+                    return "↻\(link.oplAppRunningCount)"
+                }
+                return ""
+            case .gateway:
+                return gateway?.formattedBalance ?? ""
             }
-        } else if !isUnified, selfSlot == .agent, let agent {
-            if agent.tokensPerSecond >= 1 {
-                segments.append(String(format: "%.0f t/s", agent.tokensPerSecond))
-            }
-        } else if !isUnified, selfSlot == .link, let link, link.oplAppRunningCount > 0 {
-            segments.append("↻\(link.oplAppRunningCount)")
         }
 
-        return segments.joined(separator: " · ")
+        switch stripMode {
+        case .throughput:
+            if activeTasks > 0 {
+                return "\(tpsText) · ↻\(activeTasks)"
+            }
+            return tpsText
+        case .throughputAndFleet:
+            var parts = [tpsText]
+            if let host, !host.nodes.isEmpty {
+                parts.append("\(host.onlineNodeCount)/\(host.nodes.count)")
+            }
+            if activeTasks > 0 {
+                parts.append("↻\(activeTasks)")
+            }
+            return parts.joined(separator: " · ")
+        case .fuelAndThroughput:
+            var parts: [String] = []
+            if let fuelBadge { parts.append(fuelBadge) }
+            parts.append(tpsText)
+            return parts.joined(separator: " · ")
+        case .fleetSummary:
+            var parts: [String] = []
+            if let host, !host.nodes.isEmpty {
+                parts.append("\(host.onlineNodeCount)/\(host.nodes.count)")
+            }
+            if activeTasks > 0 {
+                parts.append("↻\(activeTasks)")
+            }
+            return parts.joined(separator: " · ")
+        case .iconOnly:
+            return ""
+        }
     }
 }
 
