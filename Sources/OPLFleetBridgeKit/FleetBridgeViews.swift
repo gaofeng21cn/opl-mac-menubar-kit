@@ -753,6 +753,10 @@ public struct FleetFuelPulseTabView: View {
                     Text(String(format: "%.1f t/s", tps))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                } else if provider.tokensPerSecond == nil, provider.activeSessions > 0 {
+                    Text("\(provider.activeSessions) 活跃任务")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
             }
 
