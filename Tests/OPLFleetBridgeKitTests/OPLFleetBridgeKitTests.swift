@@ -52,13 +52,12 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         XCTAssertEqual(election.stripText, "74% · 42 t/s")
     }
 
-    func testMultiAppElectionSelectsHostAndYieldsLowerPriorityIcons() throws {
+    func testMultiAppElectionSelectsHostWithLocalFirstTabPriority() throws {
         let bus = FleetBridgeBus(
             baseDirectoryURL: tempDir.appendingPathComponent("bridge", isDirectory: true),
             gatewayFallbackStateURL: tempDir.appendingPathComponent("gateway-state.json")
         )
 
-        // Write a disk gateway-state.json to verify zero-process fallback reading + API-key fuel strip!
         let gatewayJSON: [String: Any] = [
             "schema": "opl_gateway.state.v1",
             "account": [
@@ -100,9 +99,9 @@ final class OPLFleetBridgeKitTests: XCTestCase {
                     localRunningJobs: 1,
                     remoteRunningJobs: 1,
                     nodes: [
-                        FleetBridgeNodeItem(nodeId: "mac-mini", displayName: "Mac mini", liveState: .readyLan, isLocal: true),
-                        FleetBridgeNodeItem(nodeId: "workstation", displayName: "Workstation", liveState: .leased),
-                        FleetBridgeNodeItem(nodeId: "mbp-i9", displayName: "MBP i9", liveState: .sleepingWakeable, wakeCapable: true)
+                        FleetBridgeNodeItem(nodeId: "mac-mini", displayName: "Mac mini", liveState: .readyLan, isLocal: true, priority: 400),
+                        FleetBridgeNodeItem(nodeId: "workstation", displayName: "Workstation", liveState: .leased, priority: 850),
+                        FleetBridgeNodeItem(nodeId: "mbp-i9", displayName: "MBP i9", liveState: .sleepingWakeable, wakeCapable: true, priority: 700)
                     ]
                 )
             )
@@ -129,7 +128,7 @@ final class OPLFleetBridgeKitTests: XCTestCase {
             FleetBridgeSlotEnvelope(
                 slotId: .link,
                 pid: myPid,
-                appName: "OPL Link",
+                appName: "OPL Fleet Link",
                 link: FleetLinkSlotPayload(remoteEnabled: true, connectedDevices: 1, pairedDevices: 2, oplAppConnected: true)
             )
         )
@@ -142,14 +141,72 @@ final class OPLFleetBridgeKitTests: XCTestCase {
 
         XCTAssertTrue(hostView.shouldShowStatusItem)
         XCTAssertTrue(hostView.isUnifiedBridgeMode)
-        XCTAssertEqual(hostView.availableTabs, [.fleet, .fuel, .link])
+        XCTAssertEqual(hostView.availableTabs, [.fuel, .link, .fleet])
         XCTAssertEqual(hostView.stripText, "$38.50 · 2/3 · ↻2")
 
-        // Lower-priority apps yield their duplicate status bar icons cleanly!
         XCTAssertFalse(agentView.shouldShowStatusItem)
         XCTAssertFalse(linkView.shouldShowStatusItem)
         XCTAssertFalse(gatewayView.shouldShowStatusItem)
         XCTAssertEqual(hostView.gatewayPayload?.accountEmailMasked, "ga***@medopl.com")
+    }
+
+    func testNodeSortingAndUnifiedInactiveFoldingPreservesAllEightNodes() {
+        let payload = FleetHostSlotPayload(
+            daemonAlive: true,
+            nodes: [
+                FleetBridgeNodeItem(nodeId: "ws", displayName: "Windows 工作站", liveState: .sleepingWakeable, wakeCapable: true, isLocal: false, priority: 850),
+                FleetBridgeNodeItem(nodeId: "mbp-i9", displayName: "2019 Intel MacBook Pro", liveState: .readyLan, isLocal: false, priority: 700),
+                FleetBridgeNodeItem(nodeId: "nuc", displayName: "Windows NUC", liveState: .sleepingWakeable, wakeCapable: true, isLocal: false, priority: 550),
+                FleetBridgeNodeItem(nodeId: "mini", displayName: "主控 M5 Pro Mac mini", liveState: .readyLan, isLocal: true, priority: 400),
+                FleetBridgeNodeItem(nodeId: "m4max", displayName: "M4 Max MacBook Pro", liveState: .readyTailscale, isLocal: false, priority: 350),
+                FleetBridgeNodeItem(nodeId: "imac", displayName: "iMac", liveState: .offline, isLocal: false, priority: 200),
+                FleetBridgeNodeItem(nodeId: "m1max", displayName: "M1 Max MacBook Pro", liveState: .readyTailscale, isLocal: false, priority: 180),
+                FleetBridgeNodeItem(nodeId: "mba-m2", displayName: "M2 MacBook Air", liveState: .offline, isLocal: false, priority: 100)
+            ]
+        )
+
+        XCTAssertEqual(payload.sortedOnlineNodes.map(\.nodeId), ["mini", "mbp-i9", "m4max", "m1max"])
+        XCTAssertEqual(payload.sortedInactiveNodes.map(\.nodeId), ["ws", "nuc", "imac", "mba-m2"])
+    }
+
+    func testDispatchVisualAnchorsAndProbeClassification() {
+        let nodes = [
+            FleetBridgeNodeItem(nodeId: "gaofeng-mini-m5pro", displayName: "主控 M5 Pro Mac mini", liveState: .readyLan, isLocal: true, priority: 400),
+            FleetBridgeNodeItem(nodeId: "gaofeng-workstation", displayName: "Windows 工作站", liveState: .readyLan, isLocal: false, priority: 850)
+        ]
+
+        let probe = FleetBridgeDispatchItem(
+            runId: "rc-exec-1",
+            originCarrier: "gemini",
+            originContext: "opl-remote-oS7OV1",
+            executedOn: "self-node",
+            routeChannel: "local",
+            commandSummary: "printf %s auto-host-ok",
+            status: .completed,
+            startedAt: "2026-12-05T03:56:18.717Z",
+            durationMs: 51
+        )
+        XCTAssertTrue(probe.isRoutineConnectivityProbe)
+        XCTAssertNil(probe.cleanProjectContext)
+        XCTAssertEqual(probe.targetDisplayName(using: nodes), "本机 · 主控 M5 Pro Mac mini")
+
+        let job = FleetBridgeDispatchItem(
+            runId: "rc-job-2",
+            originCarrier: "codex",
+            originContext: "med-autocast",
+            executedOn: "workstation",
+            routeChannel: "tailscale_or_ssh",
+            commandSummary: "/bin/zsh -lc 'pytest -q tests/'",
+            status: .started,
+            startedAt: "2026-12-05T07:00:00Z",
+            woken: true
+        )
+        XCTAssertFalse(job.isRoutineConnectivityProbe)
+        XCTAssertEqual(job.carrierBadgeTitle, "Codex")
+        XCTAssertEqual(job.cleanProjectContext, "med-autocast")
+        XCTAssertEqual(job.humanIntentTitle, "运行测试验证")
+        XCTAssertEqual(job.targetDisplayName(using: nodes), "Windows 工作站")
+        XCTAssertEqual(job.humanRouteChannelLabel, "异地组网")
     }
 
     func testActionOutboxRoundTripAndDrain() throws {

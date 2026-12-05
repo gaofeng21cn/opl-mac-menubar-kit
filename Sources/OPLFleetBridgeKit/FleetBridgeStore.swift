@@ -321,19 +321,20 @@ public enum FleetBridgeElection {
         let link = slots[.link]?.link
         let gateway = slots[.gateway]?.gateway
 
-        var tabs: [FleetBridgeTab] = []
-        if host != nil { tabs.append(.fleet) }
-        if agent != nil || gateway != nil { tabs.append(.fuel) }
-        if link != nil { tabs.append(.link) }
-        if tabs.isEmpty {
+        var detectedTabs: [FleetBridgeTab] = []
+        if agent != nil || gateway != nil { detectedTabs.append(.fuel) }
+        if link != nil { detectedTabs.append(.link) }
+        if host != nil { detectedTabs.append(.fleet) }
+        if detectedTabs.isEmpty {
             switch selfSlot {
-            case .host: tabs = [.fleet]
-            case .agent, .gateway: tabs = [.fuel]
-            case .link: tabs = [.link]
+            case .agent, .gateway: detectedTabs = [.fuel]
+            case .link: detectedTabs = [.link]
+            case .host: detectedTabs = [.fleet]
             }
         }
 
-        let isUnified = cooperationEnabled && tabs.count >= 2
+        let isUnified = cooperationEnabled && (detectedTabs.count >= 2 || selfSlot == .host)
+        let tabs: [FleetBridgeTab] = isUnified ? [.fuel, .link, .fleet] : detectedTabs
         let strip = buildStripSummary(
             selfSlot: selfSlot,
             isUnified: isUnified,

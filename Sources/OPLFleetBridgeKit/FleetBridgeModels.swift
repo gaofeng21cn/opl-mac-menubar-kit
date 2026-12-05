@@ -34,35 +34,50 @@ public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Send
 
     public var displayTitle: String {
         switch self {
-        case .host: return "舰队与投递"
-        case .agent: return "燃料与脉搏"
-        case .link: return "连接与工作台"
+        case .agent: return "本机与燃料"
+        case .link: return "手机远控"
+        case .host: return "多机舰队"
         case .gateway: return "模型网关"
         }
     }
 }
 
+/// Canonical tab priority order:
+/// 1. `.fuel` ("本机与燃料" — local machine pulse + OPL Gateway + Dual-Track Fuel)
+/// 2. `.link` ("手机远控" — OPL Fleet Link mobile pairing/harnesses + One Person Lab workbench)
+/// 3. `.fleet` ("多机舰队" — cross-machine Fleet nodes + task dispatch stream)
 public enum FleetBridgeTab: String, Codable, CaseIterable, Identifiable, Sendable {
-    case fleet = "fleet"
     case fuel = "fuel"
     case link = "link"
+    case fleet = "fleet"
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .fleet: return "舰队与投递"
-        case .fuel: return "燃料与脉搏"
-        case .link: return "连接与工作台"
+        case .fuel: return "本机与燃料"
+        case .link: return "手机远控"
+        case .fleet: return "多机舰队"
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .fleet: return "point.3.connected.trianglepath.dotted"
-        case .fuel: return "gauge.with.dots.needle.67percent"
+        case .fuel: return "waveform.path.ecg"
         case .link: return "iphone.and.arrow.forward"
+        case .fleet: return "server.rack"
         }
+    }
+}
+
+public struct BridgeSelectOption: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { value }
+    public var value: String
+    public var label: String
+
+    public init(value: String, label: String) {
+        self.value = value
+        self.label = label
     }
 }
 
@@ -78,10 +93,10 @@ public enum FleetNodeLiveState: String, Codable, Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .readyLan: return "在线 · LAN"
-        case .readyTailscale: return "在线 · Tailscale"
+        case .readyLan: return "在线 · 局域网"
+        case .readyTailscale: return "在线 · 异地组网"
         case .leased: return "执行占用中"
-        case .sleepingWakeable: return "休眠 · 可唤醒"
+        case .sleepingWakeable: return "休眠待命 · 可远程唤醒"
         case .drift: return "基线待同步"
         case .offline: return "离线"
         }
@@ -136,6 +151,40 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         self.isLocal = isLocal
         self.priority = priority
     }
+
+    public var humanSiteLabel: String? {
+        guard let raw = site?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+            return nil
+        }
+        switch raw {
+        case "home": return "家庭"
+        case "lab": return "实验室"
+        case "portable": return "随行"
+        case "cloud": return "云端"
+        default: return site
+        }
+    }
+
+    public var humanHardwareSummary: String? {
+        guard let raw = hardwareSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let tokens = raw.components(separatedBy: "·")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.lowercased() != "development" && $0.lowercased() != "controller" }
+            .map { token -> String in
+                switch token.lowercased() {
+                case "macos": return "macOS"
+                case "windows": return "Windows"
+                case "wsl": return "WSL2"
+                case "apple-silicon": return "Apple Silicon"
+                case "intel": return "Intel"
+                case "linux": return "Linux"
+                default: return token
+                }
+            }
+        return tokens.isEmpty ? nil : tokens.joined(separator: " · ")
+    }
 }
 
 public enum FleetDispatchStatus: String, Codable, Equatable, Sendable {
@@ -146,6 +195,16 @@ public enum FleetDispatchStatus: String, Codable, Equatable, Sendable {
     case unknown = "unknown"
 
     public var isRunning: Bool { self == .started }
+
+    public var humanLabel: String {
+        switch self {
+        case .started: return "运行中"
+        case .completed: return "已完成"
+        case .failed: return "失败"
+        case .timedOut: return "已超时"
+        case .unknown: return "未知"
+        }
+    }
 }
 
 public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendable {
@@ -197,18 +256,142 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         self.fallback = fallback
     }
 
-    public var originDisplayLabel: String {
-        let carrier = (originCarrier?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "本机"
-        if let ctx = originContext?.trimmingCharacters(in: .whitespacesAndNewlines), !ctx.isEmpty {
-            return "\(carrier)(\(ctx))"
+    public var carrierBadgeTitle: String {
+        let raw = (originCarrier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch raw {
+        case "codex": return "Codex"
+        case "gemini": return "Gemini"
+        case "agy", "antigravity", "antigravity-cli", "antigravity-desktop": return "Antigravity"
+        case "claude", "claude-code": return "Claude"
+        case "dsh", "deepseek": return "DeepSeek"
+        case "opl-app", "opl": return "OPL 工作台"
+        case "mcp", "": return "本机助手"
+        default: return originCarrier ?? "本机助手"
         }
-        return carrier
+    }
+
+    public var carrierSymbolName: String {
+        let raw = (originCarrier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch raw {
+        case "codex": return "terminal"
+        case "gemini": return "sparkles"
+        case "agy", "antigravity", "antigravity-cli", "antigravity-desktop": return "wand.and.stars"
+        case "claude", "claude-code": return "bubble.left.and.text.bubble.right"
+        case "opl-app", "opl": return "macwindow"
+        default: return "cpu"
+        }
+    }
+
+    /// Cleaned project/repo context badge, ignoring internal ephemeral temp folder names like `opl-remote-oS7OV1`.
+    public var cleanProjectContext: String? {
+        guard let raw = originContext?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if raw.hasPrefix("opl-remote-") || raw.hasPrefix("tmp.") || raw == "tmp" || raw == "workspace" {
+            return nil
+        }
+        return raw
+    }
+
+    public var humanRouteChannelLabel: String? {
+        guard let ch = routeChannel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !ch.isEmpty else {
+            return nil
+        }
+        switch ch {
+        case "local": return "本机直跑"
+        case "lan": return "局域网"
+        case "tailscale_or_ssh", "tailscale", "ssh": return "异地组网"
+        default: return routeChannel
+        }
+    }
+
+    /// True if this record is a < 1.5s internal connectivity probe (e.g., `printf %s auto-host-ok`, `pwd`, `true`).
+    public var isRoutineConnectivityProbe: Bool {
+        guard status == .completed, !woken, (durationMs ?? 0) < 1500 else { return false }
+        let cmd = commandSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cmd == "pwd" || cmd == "true" || cmd == "uname -a" || cmd == "hostname" {
+            return true
+        }
+        if cmd.hasPrefix("printf ") && (cmd.contains("-ok") || cmd.contains("job-done") || cmd.contains("probe") || cmd.contains("ping")) {
+            return true
+        }
+        return false
+    }
+
+    /// Human-readable intent headline derived from raw CLI invocation so users immediately grasp what ran.
+    public var humanIntentTitle: String {
+        if isRoutineConnectivityProbe {
+            return "节点连通性探测"
+        }
+        let cmd = cleanedCommandPreview.lowercased()
+        if cmd.isEmpty {
+            return "远程算力任务"
+        }
+        if cmd.contains("pytest") || cmd.contains("npm test") || cmd.contains("pnpm test")
+            || cmd.contains("vitest") || cmd.contains("swift test") || cmd.contains("cargo test") || cmd.contains("go test")
+        {
+            return "运行测试验证"
+        }
+        if cmd.contains("xcodebuild") || cmd.contains("swift build") || cmd.contains("npm run build")
+            || cmd.contains("pnpm build") || cmd.contains("tsc") || cmd.contains("cargo build") || cmd.contains("build-app")
+        {
+            return "构建编译工程"
+        }
+        if cmd.contains("voxcpm") || cmd.contains("ffmpeg") || cmd.contains("remotion") || cmd.contains("render") {
+            return "执行音视频渲染任务"
+        }
+        if cmd.contains("git status") || cmd.contains("git pull") || cmd.contains("git fetch") || cmd.contains("git diff") || cmd.contains("git rebase") {
+            return "同步与检查代码仓库"
+        }
+        if cmd.contains("docker ") || cmd.contains("kubectl ") || cmd.contains("systemctl ") {
+            return "容器与服务运维"
+        }
+        if cmd.hasPrefix("python") || cmd.contains("python3 ") || cmd.contains("uv run") {
+            return "运行 Python 任务脚本"
+        }
+        if cmd.hasPrefix("node ") || cmd.hasPrefix("npx ") {
+            return "运行 Node 任务脚本"
+        }
+        return "执行远程命令"
+    }
+
+    public var cleanedCommandPreview: String {
+        var s = commandSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["/bin/zsh -lc ", "/bin/bash -lc ", "zsh -lc ", "bash -lc "] {
+            if s.hasPrefix(prefix) {
+                s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            }
+        }
+        return s
+    }
+
+    public func targetDisplayName(using nodes: [FleetBridgeNodeItem]) -> String {
+        let raw = executedOn.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw == "self-node" || raw == "local" || raw == "localhost" {
+            if let localNode = nodes.first(where: \.isLocal) {
+                return "本机 · \(localNode.displayName)"
+            }
+            return "本机"
+        }
+        if let exact = nodes.first(where: { $0.nodeId.caseInsensitiveCompare(raw) == .orderedSame }) {
+            return exact.isLocal ? "本机 · \(exact.displayName)" : exact.displayName
+        }
+        if let partial = nodes.first(where: { $0.nodeId.lowercased().hasSuffix("-\(raw.lowercased())") }) {
+            return partial.displayName
+        }
+        return raw
+    }
+
+    public var originDisplayLabel: String {
+        if let proj = cleanProjectContext {
+            return "\(carrierBadgeTitle)(\(proj))"
+        }
+        return carrierBadgeTitle
     }
 
     public var routeLineText: String {
-        if let ch = routeChannel?.trimmingCharacters(in: .whitespacesAndNewlines), !ch.isEmpty {
-            let shortCh = ch == "tailscale_or_ssh" ? "Tailscale" : (ch == "lan" ? "LAN" : ch)
-            return "\(originDisplayLabel) → \(executedOn) [\(shortCh)]"
+        if let ch = humanRouteChannelLabel {
+            return "\(originDisplayLabel) → \(executedOn) [\(ch)]"
         }
         return "\(originDisplayLabel) → \(executedOn)"
     }
@@ -257,9 +440,33 @@ public struct FleetHostSlotPayload: Codable, Equatable, Sendable {
     public var onlineNodeCount: Int {
         nodes.filter { $0.liveState.isOnline }.count
     }
+
+    /// Online nodes sorted deterministically: `isLocal` first -> `priority` DESC -> `displayName` ASC.
+    public var sortedOnlineNodes: [FleetBridgeNodeItem] {
+        nodes
+            .filter { $0.liveState.isOnline }
+            .sorted { a, b in
+                if a.isLocal != b.isLocal { return a.isLocal && !b.isLocal }
+                if a.priority != b.priority { return a.priority > b.priority }
+                return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
+            }
+    }
+
+    /// Sleeping, offline, and drift nodes unified together, sorted by `wakeCapable` first -> `priority` DESC -> `displayName` ASC.
+    public var sortedInactiveNodes: [FleetBridgeNodeItem] {
+        nodes
+            .filter { !$0.liveState.isOnline }
+            .sorted { a, b in
+                let aWake = a.liveState == .sleepingWakeable || a.wakeCapable
+                let bWake = b.liveState == .sleepingWakeable || b.wakeCapable
+                if aWake != bWake { return aWake && !bWake }
+                if a.priority != b.priority { return a.priority > b.priority }
+                return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
+            }
+    }
 }
 
-// MARK: - Dual-Track Fuel & Telemetry Models (Subscription vs. API Key / OPL Gateway)
+// MARK: - Dual-Track Fuel, Local Agent & OPL Gateway Models
 
 public enum FuelBillingMode: String, Codable, Equatable, Sendable {
     case oplGatewayAPIKey = "opl_gateway_apikey"
@@ -329,6 +536,29 @@ public struct GatewayGroupQuotaItem: Codable, Equatable, Identifiable, Sendable 
     }
 }
 
+public struct GatewayAgentRoutingItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { targetId }
+    public var targetId: String
+    public var displayName: String
+    public var installed: Bool
+    public var gatewayActive: Bool
+    public var routingTitle: String
+
+    public init(
+        targetId: String,
+        displayName: String,
+        installed: Bool,
+        gatewayActive: Bool,
+        routingTitle: String
+    ) {
+        self.targetId = targetId
+        self.displayName = displayName
+        self.installed = installed
+        self.gatewayActive = gatewayActive
+        self.routingTitle = routingTitle
+    }
+}
+
 public struct ProviderFuelItem: Codable, Equatable, Identifiable, Sendable {
     public var id: String { providerId }
     public var providerId: String
@@ -376,7 +606,11 @@ public struct FleetGatewaySlotPayload: Codable, Equatable, Sendable {
     public var todayTokens: Int64?
     public var groupQuotas: [GatewayGroupQuotaItem]
     public var agentRoutingModes: [String: String]
+    public var agentTargets: [GatewayAgentRoutingItem]
     public var pendingModelDiffCount: Int
+    public var isBusy: Bool
+    public var statusMessage: String?
+    public var lastError: String?
     public var snapshotUpdatedAt: Date?
 
     public init(
@@ -388,7 +622,11 @@ public struct FleetGatewaySlotPayload: Codable, Equatable, Sendable {
         todayTokens: Int64? = nil,
         groupQuotas: [GatewayGroupQuotaItem] = [],
         agentRoutingModes: [String: String] = [:],
+        agentTargets: [GatewayAgentRoutingItem] = [],
         pendingModelDiffCount: Int = 0,
+        isBusy: Bool = false,
+        statusMessage: String? = nil,
+        lastError: String? = nil,
         snapshotUpdatedAt: Date? = nil
     ) {
         self.signedIn = signedIn
@@ -399,8 +637,36 @@ public struct FleetGatewaySlotPayload: Codable, Equatable, Sendable {
         self.todayTokens = todayTokens
         self.groupQuotas = groupQuotas
         self.agentRoutingModes = agentRoutingModes
+        self.agentTargets = agentTargets
         self.pendingModelDiffCount = pendingModelDiffCount
+        self.isBusy = isBusy
+        self.statusMessage = statusMessage
+        self.lastError = lastError
         self.snapshotUpdatedAt = snapshotUpdatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case signedIn, accountEmailMasked, balanceAmount, balanceCurrency, todayCost, todayTokens
+        case groupQuotas, agentRoutingModes, agentTargets, pendingModelDiffCount
+        case isBusy, statusMessage, lastError, snapshotUpdatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.signedIn = try c.decodeIfPresent(Bool.self, forKey: .signedIn) ?? false
+        self.accountEmailMasked = try c.decodeIfPresent(String.self, forKey: .accountEmailMasked)
+        self.balanceAmount = try c.decodeIfPresent(Double.self, forKey: .balanceAmount)
+        self.balanceCurrency = try c.decodeIfPresent(String.self, forKey: .balanceCurrency) ?? "USD"
+        self.todayCost = try c.decodeIfPresent(Double.self, forKey: .todayCost)
+        self.todayTokens = try c.decodeIfPresent(Int64.self, forKey: .todayTokens)
+        self.groupQuotas = try c.decodeIfPresent([GatewayGroupQuotaItem].self, forKey: .groupQuotas) ?? []
+        self.agentRoutingModes = try c.decodeIfPresent([String: String].self, forKey: .agentRoutingModes) ?? [:]
+        self.agentTargets = try c.decodeIfPresent([GatewayAgentRoutingItem].self, forKey: .agentTargets) ?? []
+        self.pendingModelDiffCount = try c.decodeIfPresent(Int.self, forKey: .pendingModelDiffCount) ?? 0
+        self.isBusy = try c.decodeIfPresent(Bool.self, forKey: .isBusy) ?? false
+        self.statusMessage = try c.decodeIfPresent(String.self, forKey: .statusMessage)
+        self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        self.snapshotUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .snapshotUpdatedAt)
     }
 
     public var formattedBalance: String? {
@@ -410,68 +676,344 @@ public struct FleetGatewaySlotPayload: Codable, Equatable, Sendable {
     }
 }
 
+public struct AgentUsageSourceItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { sourceId }
+    public var sourceId: String
+    public var displayName: String
+    public var enabled: Bool
+    public var ready: Bool
+    public var statusLabel: String
+    public var tokensPerSecond: Double
+    public var activeSessions: Int
+
+    public init(
+        sourceId: String,
+        displayName: String,
+        enabled: Bool,
+        ready: Bool = true,
+        statusLabel: String,
+        tokensPerSecond: Double = 0,
+        activeSessions: Int = 0
+    ) {
+        self.sourceId = sourceId
+        self.displayName = displayName
+        self.enabled = enabled
+        self.ready = ready
+        self.statusLabel = statusLabel
+        self.tokensPerSecond = tokensPerSecond
+        self.activeSessions = activeSessions
+    }
+}
+
+public struct AgentCockpitSettingsItem: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var autoDiscover: Bool
+    public var manualURL: String
+    public var endpointDisplay: String?
+    public var statusLabel: String
+    public var isLive: Bool
+    public var hasError: Bool
+    public var needsPairingApproval: Bool
+    public var petValue: String
+    public var petOptions: [BridgeSelectOption]
+    public var machineId: String
+    public var canResetMachineId: Bool
+
+    public init(
+        enabled: Bool,
+        autoDiscover: Bool,
+        manualURL: String = "",
+        endpointDisplay: String? = nil,
+        statusLabel: String,
+        isLive: Bool = false,
+        hasError: Bool = false,
+        needsPairingApproval: Bool = false,
+        petValue: String = "none",
+        petOptions: [BridgeSelectOption] = [],
+        machineId: String = "",
+        canResetMachineId: Bool = false
+    ) {
+        self.enabled = enabled
+        self.autoDiscover = autoDiscover
+        self.manualURL = manualURL
+        self.endpointDisplay = endpointDisplay
+        self.statusLabel = statusLabel
+        self.isLive = isLive
+        self.hasError = hasError
+        self.needsPairingApproval = needsPairingApproval
+        self.petValue = petValue
+        self.petOptions = petOptions
+        self.machineId = machineId
+        self.canResetMachineId = canResetMachineId
+    }
+}
+
 public struct FleetAgentSlotPayload: Codable, Equatable, Sendable {
     public var tokensPerSecond: Double
+    public var inputTokensPerSecond: Double
+    public var cachedInputTokensPerSecond: Double
+    public var outputTokensPerSecond: Double
+    public var reasoningTokensPerSecond: Double
     public var requestsPerMinute: Double
     public var activeSessions: Int
     public var cacheRatio: Double
     public var windowLabel: String
+    public var availableWindows: [String]
+    public var refreshCadenceSeconds: Int
+    public var sources: [AgentUsageSourceItem]
     public var providers: [ProviderFuelItem]
     public var cockpitStatusLabel: String?
+    public var cockpit: AgentCockpitSettingsItem?
+    public var launchAtLoginEnabled: Bool
 
     public init(
         tokensPerSecond: Double,
+        inputTokensPerSecond: Double = 0,
+        cachedInputTokensPerSecond: Double = 0,
+        outputTokensPerSecond: Double = 0,
+        reasoningTokensPerSecond: Double = 0,
         requestsPerMinute: Double = 0,
         activeSessions: Int = 0,
         cacheRatio: Double = 0,
-        windowLabel: String = "5m",
+        windowLabel: String = "1m",
+        availableWindows: [String] = ["1m", "5m", "30m", "1h"],
+        refreshCadenceSeconds: Int = 15,
+        sources: [AgentUsageSourceItem] = [],
         providers: [ProviderFuelItem] = [],
-        cockpitStatusLabel: String? = nil
+        cockpitStatusLabel: String? = nil,
+        cockpit: AgentCockpitSettingsItem? = nil,
+        launchAtLoginEnabled: Bool = false
     ) {
         self.tokensPerSecond = tokensPerSecond
+        self.inputTokensPerSecond = inputTokensPerSecond
+        self.cachedInputTokensPerSecond = cachedInputTokensPerSecond
+        self.outputTokensPerSecond = outputTokensPerSecond
+        self.reasoningTokensPerSecond = reasoningTokensPerSecond
         self.requestsPerMinute = requestsPerMinute
         self.activeSessions = activeSessions
         self.cacheRatio = cacheRatio
         self.windowLabel = windowLabel
+        self.availableWindows = availableWindows
+        self.refreshCadenceSeconds = refreshCadenceSeconds
+        self.sources = sources
         self.providers = providers
         self.cockpitStatusLabel = cockpitStatusLabel
+        self.cockpit = cockpit
+        self.launchAtLoginEnabled = launchAtLoginEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tokensPerSecond, inputTokensPerSecond, cachedInputTokensPerSecond
+        case outputTokensPerSecond, reasoningTokensPerSecond, requestsPerMinute
+        case activeSessions, cacheRatio, windowLabel, availableWindows, refreshCadenceSeconds
+        case sources, providers, cockpitStatusLabel, cockpit, launchAtLoginEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.tokensPerSecond = try c.decodeIfPresent(Double.self, forKey: .tokensPerSecond) ?? 0
+        self.inputTokensPerSecond = try c.decodeIfPresent(Double.self, forKey: .inputTokensPerSecond) ?? 0
+        self.cachedInputTokensPerSecond = try c.decodeIfPresent(Double.self, forKey: .cachedInputTokensPerSecond) ?? 0
+        self.outputTokensPerSecond = try c.decodeIfPresent(Double.self, forKey: .outputTokensPerSecond) ?? 0
+        self.reasoningTokensPerSecond = try c.decodeIfPresent(Double.self, forKey: .reasoningTokensPerSecond) ?? 0
+        self.requestsPerMinute = try c.decodeIfPresent(Double.self, forKey: .requestsPerMinute) ?? 0
+        self.activeSessions = try c.decodeIfPresent(Int.self, forKey: .activeSessions) ?? 0
+        self.cacheRatio = try c.decodeIfPresent(Double.self, forKey: .cacheRatio) ?? 0
+        self.windowLabel = try c.decodeIfPresent(String.self, forKey: .windowLabel) ?? "1m"
+        self.availableWindows = try c.decodeIfPresent([String].self, forKey: .availableWindows) ?? ["1m", "5m", "30m", "1h"]
+        self.refreshCadenceSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshCadenceSeconds) ?? 15
+        self.sources = try c.decodeIfPresent([AgentUsageSourceItem].self, forKey: .sources) ?? []
+        self.providers = try c.decodeIfPresent([ProviderFuelItem].self, forKey: .providers) ?? []
+        self.cockpitStatusLabel = try c.decodeIfPresent(String.self, forKey: .cockpitStatusLabel)
+        self.cockpit = try c.decodeIfPresent(AgentCockpitSettingsItem.self, forKey: .cockpit)
+        self.launchAtLoginEnabled = try c.decodeIfPresent(Bool.self, forKey: .launchAtLoginEnabled) ?? false
     }
 }
 
-// MARK: - Link & Workbench Slot Models
+// MARK: - Link & Workbench Full-Capability Slot Models
+
+public struct LinkPairingSnapshot: Codable, Equatable, Sendable {
+    public var pairingURL: String
+    public var hostFingerprint: String?
+    public var expiresAtISO: String
+
+    public init(pairingURL: String, hostFingerprint: String? = nil, expiresAtISO: String) {
+        self.pairingURL = pairingURL
+        self.hostFingerprint = hostFingerprint
+        self.expiresAtISO = expiresAtISO
+    }
+
+    public func secondsRemaining(now: Date = Date()) -> Int {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = formatter.date(from: expiresAtISO) ?? ISO8601DateFormatter().date(from: expiresAtISO)
+        guard let date else { return 0 }
+        return max(0, Int(ceil(date.timeIntervalSince(now))))
+    }
+}
+
+public struct LinkPairedDeviceItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { deviceId }
+    public var deviceId: String
+    public var deviceName: String
+    public var platform: String?
+    public var isConnected: Bool
+    public var lastSeenLabel: String?
+
+    public init(
+        deviceId: String,
+        deviceName: String,
+        platform: String? = nil,
+        isConnected: Bool,
+        lastSeenLabel: String? = nil
+    ) {
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.platform = platform
+        self.isConnected = isConnected
+        self.lastSeenLabel = lastSeenLabel
+    }
+}
+
+public struct LinkHarnessItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var harnessIds: [String]
+    public var name: String
+    public var online: Bool
+    public var isEnabled: Bool
+    public var isReadOnly: Bool
+    public var statusLabel: String
+
+    public init(
+        id: String,
+        harnessIds: [String],
+        name: String,
+        online: Bool,
+        isEnabled: Bool,
+        isReadOnly: Bool = false,
+        statusLabel: String
+    ) {
+        self.id = id
+        self.harnessIds = harnessIds
+        self.name = name
+        self.online = online
+        self.isEnabled = isEnabled
+        self.isReadOnly = isReadOnly
+        self.statusLabel = statusLabel
+    }
+}
+
+public struct LinkWorkbenchThreadItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var title: String
+    public var isRunning: Bool
+
+    public init(id: String, title: String, isRunning: Bool = false) {
+        self.id = id
+        self.title = title
+        self.isRunning = isRunning
+    }
+}
 
 public struct FleetLinkSlotPayload: Codable, Equatable, Sendable {
     public var remoteEnabled: Bool
     public var relayStatus: String
+    public var relayReasonCode: String?
+    public var computerName: String?
+    public var accountSignedIn: Bool
+    public var accountEmail: String?
+    public var oplCliAvailable: Bool
+    public var pending2FA: Bool
+    public var isMutating: Bool
+    public var lastError: String?
     public var connectedDevices: Int
     public var pairedDevices: Int
+    public var activePairing: LinkPairingSnapshot?
+    public var devices: [LinkPairedDeviceItem]
+    public var harnesses: [LinkHarnessItem]
     public var oplAppConnected: Bool
     public var oplAppWindowVisible: Bool
     public var oplAppRunningCount: Int
+    public var recentThreads: [LinkWorkbenchThreadItem]
     public var onlineHarnesses: Int
 
     public init(
         remoteEnabled: Bool,
-        relayStatus: String = "ready",
+        relayStatus: String = "stopped",
+        relayReasonCode: String? = nil,
+        computerName: String? = nil,
+        accountSignedIn: Bool = false,
+        accountEmail: String? = nil,
+        oplCliAvailable: Bool = false,
+        pending2FA: Bool = false,
+        isMutating: Bool = false,
+        lastError: String? = nil,
         connectedDevices: Int = 0,
         pairedDevices: Int = 0,
+        activePairing: LinkPairingSnapshot? = nil,
+        devices: [LinkPairedDeviceItem] = [],
+        harnesses: [LinkHarnessItem] = [],
         oplAppConnected: Bool = false,
         oplAppWindowVisible: Bool = false,
         oplAppRunningCount: Int = 0,
+        recentThreads: [LinkWorkbenchThreadItem] = [],
         onlineHarnesses: Int = 0
     ) {
         self.remoteEnabled = remoteEnabled
         self.relayStatus = relayStatus
+        self.relayReasonCode = relayReasonCode
+        self.computerName = computerName
+        self.accountSignedIn = accountSignedIn
+        self.accountEmail = accountEmail
+        self.oplCliAvailable = oplCliAvailable
+        self.pending2FA = pending2FA
+        self.isMutating = isMutating
+        self.lastError = lastError
         self.connectedDevices = connectedDevices
         self.pairedDevices = pairedDevices
+        self.activePairing = activePairing
+        self.devices = devices
+        self.harnesses = harnesses
         self.oplAppConnected = oplAppConnected
         self.oplAppWindowVisible = oplAppWindowVisible
         self.oplAppRunningCount = oplAppRunningCount
+        self.recentThreads = recentThreads
         self.onlineHarnesses = onlineHarnesses
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case remoteEnabled, relayStatus, relayReasonCode, computerName
+        case accountSignedIn, accountEmail, oplCliAvailable, pending2FA, isMutating, lastError
+        case connectedDevices, pairedDevices, activePairing, devices, harnesses
+        case oplAppConnected, oplAppWindowVisible, oplAppRunningCount, recentThreads, onlineHarnesses
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.remoteEnabled = try c.decodeIfPresent(Bool.self, forKey: .remoteEnabled) ?? false
+        self.relayStatus = try c.decodeIfPresent(String.self, forKey: .relayStatus) ?? "stopped"
+        self.relayReasonCode = try c.decodeIfPresent(String.self, forKey: .relayReasonCode)
+        self.computerName = try c.decodeIfPresent(String.self, forKey: .computerName)
+        self.accountSignedIn = try c.decodeIfPresent(Bool.self, forKey: .accountSignedIn) ?? false
+        self.accountEmail = try c.decodeIfPresent(String.self, forKey: .accountEmail)
+        self.oplCliAvailable = try c.decodeIfPresent(Bool.self, forKey: .oplCliAvailable) ?? false
+        self.pending2FA = try c.decodeIfPresent(Bool.self, forKey: .pending2FA) ?? false
+        self.isMutating = try c.decodeIfPresent(Bool.self, forKey: .isMutating) ?? false
+        self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        self.connectedDevices = try c.decodeIfPresent(Int.self, forKey: .connectedDevices) ?? 0
+        self.pairedDevices = try c.decodeIfPresent(Int.self, forKey: .pairedDevices) ?? 0
+        self.activePairing = try c.decodeIfPresent(LinkPairingSnapshot.self, forKey: .activePairing)
+        self.devices = try c.decodeIfPresent([LinkPairedDeviceItem].self, forKey: .devices) ?? []
+        self.harnesses = try c.decodeIfPresent([LinkHarnessItem].self, forKey: .harnesses) ?? []
+        self.oplAppConnected = try c.decodeIfPresent(Bool.self, forKey: .oplAppConnected) ?? false
+        self.oplAppWindowVisible = try c.decodeIfPresent(Bool.self, forKey: .oplAppWindowVisible) ?? false
+        self.oplAppRunningCount = try c.decodeIfPresent(Int.self, forKey: .oplAppRunningCount) ?? 0
+        self.recentThreads = try c.decodeIfPresent([LinkWorkbenchThreadItem].self, forKey: .recentThreads) ?? []
+        self.onlineHarnesses = try c.decodeIfPresent(Int.self, forKey: .onlineHarnesses) ?? 0
     }
 }
 
-// MARK: - Slot Envelope & Action Outbox
+// MARK: - Envelope & Cross-Process Action Command
 
 public struct FleetBridgeSlotEnvelope: Codable, Equatable, Sendable {
     public var schema: String
@@ -488,7 +1030,6 @@ public struct FleetBridgeSlotEnvelope: Codable, Equatable, Sendable {
     public var gateway: FleetGatewaySlotPayload?
 
     public init(
-        schema: String = FleetBridgeSchema.slotEnvelope,
         slotId: FleetBridgeSlotID,
         pid: Int32 = ProcessInfo.processInfo.processIdentifier,
         priority: Int? = nil,
@@ -501,7 +1042,7 @@ public struct FleetBridgeSlotEnvelope: Codable, Equatable, Sendable {
         link: FleetLinkSlotPayload? = nil,
         gateway: FleetGatewaySlotPayload? = nil
     ) {
-        self.schema = schema
+        self.schema = FleetBridgeSchema.slotEnvelope
         self.slotId = slotId
         self.pid = pid
         self.priority = priority ?? slotId.defaultPriority
@@ -525,14 +1066,13 @@ public struct FleetBridgeActionCommand: Codable, Equatable, Identifiable, Sendab
     public var createdAt: Date
 
     public init(
-        schema: String = FleetBridgeSchema.actionCommand,
         id: String = UUID().uuidString,
         targetSlot: FleetBridgeSlotID,
         action: String,
         arguments: [String: String] = [:],
         createdAt: Date = Date()
     ) {
-        self.schema = schema
+        self.schema = FleetBridgeSchema.actionCommand
         self.id = id
         self.targetSlot = targetSlot
         self.action = action
