@@ -29,7 +29,7 @@ Shared macOS Sparkle 2 auto-update controller, subtle menu bar update badge rend
 Add the SwiftPM dependency in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/gaofeng21cn/opl-mac-menubar-kit", from: "0.4.0")
+.package(url: "https://github.com/gaofeng21cn/opl-menubar-kit", from: "0.4.1")
 ```
 
 Keep `.product(name: "Sparkle", package: "Sparkle")` and `-rpath @executable_path/../Frameworks` in your app target as required by `OPL` Sparkle packaging contracts.

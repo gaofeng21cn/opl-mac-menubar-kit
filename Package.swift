@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "OPLMacMenuBarKit",
+    name: "opl-menubar-kit",
     platforms: [
         .macOS(.v13),
     ],
